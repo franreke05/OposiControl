@@ -696,6 +696,8 @@ internal fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: Idempoten
                             // petición, y el `+ 1` distingue «justo el límite» de «lo supera».
                             val limited = part.provider().readRemaining(EXAM_COVER_MAX_BYTES + 1L).readByteArray()
                             require(limited.size <= EXAM_COVER_MAX_BYTES) { "El archivo supera el limite de 10 MB." }
+                            // C2: la portada lo es por sus BYTES (PNG/JPEG/WEBP), no solo por el tipo declarado: 415 si no casa.
+                            requireUploadMagic(partMime, limited)
                             fileBytes = limited
                             mimeType = partMime
                             // `originalFileName` ya no se usa: el objeto se nombra con un uuid.
@@ -896,70 +898,89 @@ internal fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: Idempoten
             post("/{id}/recursos/archivo") {
                 val id = call.requiredPath("id").validatedUuid("id")
                 withUpstreamIo { gateway.requireQuestionAcceptsResources(id) }
-                var fileBytes: ByteArray? = null
+                // C2: el archivo llega a un FICHERO TEMPORAL por trozos (antes, hasta 300 MB en memoria mientras se leia el
+                // multipart). Tope = el del bucket (50 MB); el fichero se borra siempre al terminar.
+                var uploadFile: java.nio.file.Path? = null
                 var mimeType = ""
                 var tipoRecurso = ""
                 var titulo: String? = null
                 var descripcion: String? = null
                 var posicion: Int? = null
                 var recursoId = ""
-                call.receiveMultipart().forEachPart { part ->
-                    try {
-                        when (part) {
-                            is PartData.FormItem -> when (part.name) {
-                                "tipoRecurso" -> tipoRecurso = part.value
-                                "titulo" -> titulo = part.value
-                                "descripcion" -> descripcion = part.value
-                                "posicion" -> posicion = part.value.toIntOrNull()
-                                "recursoId" -> recursoId = part.value
+                try {
+                    // C2: el tope de Ktor para TODO el multipart (formFieldLimit, 50 MiB por defecto) cortaba con un 500 justo en el
+                    // limite; se sube al margen de Caddy para que el 413 propio (QUESTION_RESOURCE_TOO_LARGE) sea el que decide.
+                    call.receiveMultipart(formFieldLimit = QUESTION_RESOURCE_MULTIPART_LIMIT_BYTES).forEachPart { part ->
+                        try {
+                            when (part) {
+                                is PartData.FormItem -> when (part.name) {
+                                    "tipoRecurso" -> tipoRecurso = part.value
+                                    "titulo" -> titulo = part.value
+                                    "descripcion" -> descripcion = part.value
+                                    "posicion" -> posicion = part.value.toIntOrNull()
+                                    "recursoId" -> recursoId = part.value
+                                    else -> Unit
+                                }
+                                is PartData.FileItem -> if (part.name == "file" && uploadFile == null) {
+                                    // El MIME sale de la PARTE, sin parámetros (`; charset=…`), y
+                                    // nunca del nombre del fichero: la extensión del objeto la
+                                    // decide el mapa del servidor.
+                                    mimeType = part.contentType
+                                        ?.let { "${it.contentType}/${it.contentSubtype}" }
+                                        ?.lowercase()
+                                        .orEmpty()
+                                    // F-13: la lectura suspende (trozos de 64 KB) en vez de bloquear el hilo de la peticion.
+                                    uploadFile = part.provider().copyToTempFileLimited(
+                                        maxBytes = QUESTION_RESOURCE_MAX_BYTES.toLong(),
+                                        prefix = "oc-recurso-",
+                                        tooLarge = { domainError("QUESTION_RESOURCE_TOO_LARGE") },
+                                    )
+                                }
                                 else -> Unit
                             }
-                            is PartData.FileItem -> if (part.name == "file") {
-                                // El MIME sale de la PARTE, sin parámetros (`; charset=…`), y
-                                // nunca del nombre del fichero: la extensión del objeto la
-                                // decide el mapa del servidor.
-                                mimeType = part.contentType
-                                    ?.let { "${it.contentType}/${it.contentSubtype}" }
-                                    ?.lowercase()
-                                    .orEmpty()
-                                // F-13: `readRemaining` suspende en vez de bloquear el hilo de
-                                // la petición; el `+ 1` distingue «justo el límite» de «lo supera».
-                                val limited = part.provider()
-                                    .readRemaining(QUESTION_RESOURCE_MAX_BYTES + 1L)
-                                    .readByteArray()
-                                if (limited.size > QUESTION_RESOURCE_MAX_BYTES) throw domainError("QUESTION_RESOURCE_TOO_LARGE")
-                                fileBytes = limited
-                            }
-                            else -> Unit
+                        } finally {
+                            part.dispose()
                         }
-                    } finally {
-                        part.dispose()
                     }
+                    val file = uploadFile ?: throw domainError("QUESTION_RESOURCE_FILE_REQUIRED")
+                    // C2: un tipo ADMITIDO para este recurso tiene que serlo tambien por sus bytes (415). Un tipo no admitido
+                    // sigue con su 422 de siempre (QUESTION_RESOURCE_TYPE_INVALID, en el gateway).
+                    val declaredMime = mimeType.substringBefore(';').trim().lowercase()
+                    if (QUESTION_RESOURCE_MIME[tipoRecurso.trim().lowercase()]?.containsKey(declaredMime) == true) {
+                        requireUploadMagic(declaredMime, withUpstreamIo { file.readUploadHead() })
+                    }
+                    // Ya validado y acotado a 50 MB: la compresion y la subida a Storage trabajan con bytes en memoria.
+                    val bytes = withUpstreamIo { java.nio.file.Files.readAllBytes(file) }
+                    // El id es la clave de idempotencia del reintento: si el cliente lo manda,
+                    // se respeta; si no, esta llamada es necesariamente un primer intento.
+                    val resourceId = recursoId.takeIf { it.isNotBlank() }?.validatedUuid("recursoId")
+                        ?: UUID.randomUUID().toString()
+                    val saved = withUpstreamIo {
+                        // La compresión va DENTRO de `withUpstreamIo` y no antes: es
+                        // trabajo bloqueante —CPU para una imagen, un proceso externo
+                        // para vídeo o audio— y el hilo de Netty no es sitio para eso.
+                        // Aquí ya no se suspende nada, que es lo que exige el contrato
+                        // de `withUpstreamIo`.
+                        val optimized = optimizedQuestionResource(tipoRecurso, mimeType, bytes)
+                        gateway.addRecursoArchivo(
+                            preguntaId = id,
+                            recursoId = resourceId,
+                            tipoRecurso = tipoRecurso,
+                            titulo = titulo,
+                            descripcion = descripcion,
+                            posicion = posicion,
+                            mimeType = optimized.mimeType,
+                            bytes = optimized.bytes,
+                        )
+                    }
+                    call.respond(HttpStatusCode.Created, AdminRecursoResponse(saved))
+                } catch (tooBig: java.io.IOException) {
+                    // El tope del multipart entero de Ktor (formFieldLimit) es un 413 de dominio, no un 500.
+                    if ("formFieldLimit" in tooBig.message.orEmpty()) throw domainError("QUESTION_RESOURCE_TOO_LARGE")
+                    throw tooBig
+                } finally {
+                    uploadFile?.let { runCatching { java.nio.file.Files.deleteIfExists(it) } }
                 }
-                val bytes = fileBytes ?: throw domainError("QUESTION_RESOURCE_FILE_REQUIRED")
-                // El id es la clave de idempotencia del reintento: si el cliente lo manda,
-                // se respeta; si no, esta llamada es necesariamente un primer intento.
-                val resourceId = recursoId.takeIf { it.isNotBlank() }?.validatedUuid("recursoId")
-                    ?: UUID.randomUUID().toString()
-                val saved = withUpstreamIo {
-                    // La compresión va DENTRO de `withUpstreamIo` y no antes: es
-                    // trabajo bloqueante —CPU para una imagen, un proceso externo
-                    // para vídeo o audio— y el hilo de Netty no es sitio para eso.
-                    // Aquí ya no se suspende nada, que es lo que exige el contrato
-                    // de `withUpstreamIo`.
-                    val optimized = optimizedQuestionResource(tipoRecurso, mimeType, bytes)
-                    gateway.addRecursoArchivo(
-                        preguntaId = id,
-                        recursoId = resourceId,
-                        tipoRecurso = tipoRecurso,
-                        titulo = titulo,
-                        descripcion = descripcion,
-                        posicion = posicion,
-                        mimeType = optimized.mimeType,
-                        bytes = optimized.bytes,
-                    )
-                }
-                call.respond(HttpStatusCode.Created, AdminRecursoResponse(saved))
             }
             // `recursoId` va en PRIMERA posición del filtro que componen
             // `updateRecurso`/`archiveRecurso`
@@ -1049,6 +1070,8 @@ internal fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: Idempoten
                     examenId.validatedUuid("examenId")
                     val bytes = pdfBytes
                         ?: return@post call.respond(HttpStatusCode.BadRequest, ErrorDto("bad_request", "Campo 'file' con el PDF es obligatorio"))
+                    // C2: un PDF lo es por sus bytes (`%PDF-`), no por la extension ni el Content-Type: 415 sin llegar a PDFBox.
+                    if (!UploadMagic.isPdf(bytes)) throw uploadContentMismatch()
                     val actorId = actorIdFromPrincipalName(call.principal<UserIdPrincipal>()?.name)
                     // El flujo canónico hereda los eventos de la ruta retirada
                     // (DEC-IMP-05): el observatorio de importaciones dejaría de ver
@@ -2541,11 +2564,15 @@ private const val QUESTION_TYPE_WITH_RESOURCES = "inmersiva"
 private const val QUESTION_RESOURCES_BUCKET = "recursos-pregunta"
 
 /**
- * Techo TÉCNICO de lo que se admite recibir, no un límite de producto: el archivo se
- * carga entero en memoria para comprimirlo y el servidor no puede aceptar una
- * cantidad ilimitada. Lo que se sube a Storage es el archivo YA comprimido.
+ * C2 (seguridad, plan 2026-11-19): techo = el limite del bucket `recursos-pregunta` (50 MB). Antes eran 300 MB "para
+ * comprimir antes de subir", pero eso dejaba a cualquier sesion de admin meter 300 MB en la memoria del proceso por
+ * peticion. El archivo llega a un fichero temporal ([copyToTempFileLimited]) y solo se carga en memoria (para comprimirlo
+ * y subirlo) despues de comprobar tamano y tipo real. Caddy corta antes (`request_body max_size 54MiB` en `@control`).
  */
-private const val QUESTION_RESOURCE_MAX_BYTES = 300 * 1024 * 1024
+internal const val QUESTION_RESOURCE_MAX_BYTES = 50 * 1024 * 1024
+
+/** Tope de Ktor para el multipart ENTERO de un recurso: el archivo (50 MiB) + campos y cabeceras; igual que Caddy (54MiB). */
+internal const val QUESTION_RESOURCE_MULTIPART_LIMIT_BYTES: Long = 54L * 1024 * 1024
 
 /** Una hora: suficiente para abrir el material desde la consola y lo bastante corto para que un enlace filtrado caduque. */
 private const val QUESTION_RESOURCE_URL_TTL_SECONDS = 3600

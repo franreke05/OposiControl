@@ -221,6 +221,35 @@ class AdminV1QuestionResourceUploadTest {
         assertFalse(upstream.any { it.method() == "POST" && it.uri().rawPath.endsWith("/recursos_pregunta") }, upstream.describe())
     }
 
+    /** C2: el tope es el del bucket (50 MB). 50 MB + 1 byte es 413 y no toca Storage. */
+    @Test fun unArchivoDeMasDe50MbEsUn413SinTocarStorage() = testApplication {
+        val upstream = CopyOnWriteArrayList<HttpRequest>()
+        application { resourcesModule(gatewayWith(upstream, tipo = "inmersiva")) }
+        val oversized = ByteArray(51 * 1024 * 1024).also { magicHeaderFor("video/mp4").copyInto(it) }
+
+        val response = client.post("/api/v1/admin/preguntas/$preguntaId/recursos/archivo") {
+            setBody(multipart("video/mp4", tipoRecurso = "video", bytes = oversized))
+        }
+
+        assertEquals(HttpStatusCode.PayloadTooLarge, response.status, response.bodyAsText())
+        assertTrue(response.bodyAsText().contains("question_resource_too_large"), response.bodyAsText())
+        assertTrue(upstream.none { it.uri().rawPath.startsWith("/storage/") }, upstream.describe())
+    }
+
+    /** C2: un tipo admitido cuyos bytes no son de ese tipo (un ejecutable renombrado a .png) es 415 sin subir. */
+    @Test fun unosBytesQueNoSonDelTipoDeclaradoSonUn415SinSubir() = testApplication {
+        val upstream = CopyOnWriteArrayList<HttpRequest>()
+        application { resourcesModule(gatewayWith(upstream, tipo = "inmersiva")) }
+        listOf("image/png" to "imagen", "audio/mpeg" to "audio", "video/mp4" to "video").forEach { (mime, tipo) ->
+            val response = client.post("/api/v1/admin/preguntas/$preguntaId/recursos/archivo") {
+                setBody(multipart(mime, tipoRecurso = tipo, bytes = "MZ\u0090\u0000 not really media".encodeToByteArray()))
+            }
+            assertEquals(HttpStatusCode.UnsupportedMediaType, response.status, "$mime: ${response.bodyAsText()}")
+            assertTrue(response.bodyAsText().contains("upload_content_mismatch"), response.bodyAsText())
+        }
+        assertTrue(upstream.none { it.uri().rawPath.startsWith("/storage/") }, upstream.describe())
+    }
+
     // -----------------------------------------------------------------
     // Andamiaje
     // -----------------------------------------------------------------
@@ -230,7 +259,7 @@ class AdminV1QuestionResourceUploadTest {
         tipoRecurso: String,
         recursoId: String? = null,
         fileName: String = "material",
-        bytes: ByteArray = byteArrayOf(1, 2, 3),
+        bytes: ByteArray = magicHeaderFor(contentType),
     ) = MultiPartFormDataContent(
         formData {
             append("tipoRecurso", tipoRecurso)

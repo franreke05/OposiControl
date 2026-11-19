@@ -254,6 +254,28 @@ class AdminV1ExamCoverTest {
         assertTrue(upstream.isEmpty(), upstream.map { it.uri() }.toString())
     }
 
+    /** C2: una portada «image/png» cuyos bytes no son un PNG (HTML, SVG renombrado...) es 415 y no llega a Storage. */
+    @Test
+    fun aCoverWhoseBytesAreNotTheDeclaredImageIsA415() = testApplication {
+        val upstream = CopyOnWriteArrayList<HttpRequest>()
+        application { coverModule(upstream) }
+        val fake = MultiPartFormDataContent(
+            formData {
+                append(
+                    "file",
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>x</script></svg>".encodeToByteArray(),
+                    Headers.build {
+                        append(HttpHeaders.ContentDisposition, "form-data; name=\"file\"; filename=\"portada.png\"")
+                        append(HttpHeaders.ContentType, "image/png")
+                    },
+                )
+            },
+        )
+        val response = client.post("/api/v1/admin/examenes/$examenId/portada") { setBody(fake) }
+        assertEquals(HttpStatusCode.UnsupportedMediaType, response.status, response.bodyAsText())
+        assertTrue(upstream.none { it.uri().rawPath.startsWith("/storage/") }, upstream.map { it.uri() }.toString())
+    }
+
     @Test
     fun theRoutesAnswer404ForAMissingExam() = testApplication {
         val upstream = CopyOnWriteArrayList<HttpRequest>()
@@ -281,7 +303,7 @@ class AdminV1ExamCoverTest {
         formData {
             append(
                 "file",
-                byteArrayOf(1, 2, 3),
+                magicHeaderFor(contentType),
                 Headers.build {
                     append(HttpHeaders.ContentDisposition, "form-data; name=\"file\"; filename=\"portada\"")
                     append(HttpHeaders.ContentType, contentType)
