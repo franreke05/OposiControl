@@ -1579,7 +1579,7 @@ internal class SupabaseContentGateway private constructor(
     private val serviceRoleKey: String,
     private val examResourcesBucket: String,
     private val json: Json,
-    private val client: HttpClient = newUpstreamHttpClient(),
+    private val client: HttpClient = sharedUpstreamHttpClient,
 ) {
     @Volatile
     private var storageBucketChecked = false
