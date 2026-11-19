@@ -57,9 +57,16 @@
 
 	encode zstd gzip
 
+	# C5 (seguridad): la API solo sirve JSON y binarios (nunca HTML): no se puede enmarcar, no envia Referer, una respuesta
+	# abierta por error en un navegador no ejecuta ni carga nada (CSP `default-src 'none'`) y no pide permisos de hardware.
+	# Validado con la version EXACTA del host (Caddy 2.6.2, ver acta 2026-11-19-ss-seguridad).
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
 		-Server
 	}
 	# Id de peticion generado en el borde (no se confia en uno entrante); el cliente lo recibe y lo cita en soporte.
