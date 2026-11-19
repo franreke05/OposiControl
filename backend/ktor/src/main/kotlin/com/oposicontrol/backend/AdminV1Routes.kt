@@ -1571,7 +1571,7 @@ fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore? 
         get("/sesion") {
             val actorId = actorIdFromPrincipalName(call.principal<UserIdPrincipal>()?.name)
             call.response.header(HttpHeaders.CacheControl, ModerationQueries.NO_STORE)
-            call.respond(withUpstreamIo { gateway.getAdminSession(actorId) })
+            call.respond(withUpstreamIoParallel { gateway.adminSession(this, actorId) })
         }
         get("/dashboard") {
             call.respond(withUpstreamIo { gateway.getDashboardMetrics() })
@@ -4071,6 +4071,13 @@ private data class RolUsuarioRow(
 /** Una fila de `roles_usuario` leida con `select=rol_id`. */
 @Serializable
 private data class RolSoloIdRow(@SerialName("rol_id") val rolId: String)
+
+/** PS/B3: una fila de `roles_usuario` leida con `select=roles_app!inner(codigo)` (sesion del panel). */
+@Serializable
+private data class RolUsuarioCodigoRow(@SerialName("roles_app") val rolesApp: RolCodigoEmbed? = null)
+
+@Serializable
+private data class RolCodigoEmbed(val codigo: String? = null)
 
 /** MASTER4-OBS-001: respuesta de `admin_sync_roles_audited`: roles del usuario leidos BAJO el cerrojo, antes y despues. */
 @Serializable
@@ -8429,19 +8436,37 @@ class AdminV1Gateway private constructor(
      * no valen para enseñar «qué puedo hacer». Sin actor (el token estático no es una persona) no hay sesión que
      * describir: 403.
      */
-    fun getAdminSession(actorId: String?): AdminSessionDto {
+    suspend fun getAdminSession(actorId: String?): AdminSessionDto = withUpstreamIoParallel { adminSession(this, actorId) }
+
+    /** [getAdminSession] dentro de un scope IO ya abierto (la ruta lo abre: así el escáner de Master6 ve la costura). */
+    suspend fun adminSession(io: UpstreamIoScope, actorId: String?): AdminSessionDto {
         val actor = actorId ?: throw CanonicalErrorCode.FORBIDDEN.exception()
-        val codeById = listRoles().associate { it.id to it.code.trim().lowercase() }
-        val codes = roleIdsOf(actor).mapNotNull(codeById::get).filter { it.isNotBlank() }.distinct().sorted()
-        return AdminSessionDto(
-            usuarioId = actor,
+        actor.validatedUuid("usuarioId")
+        // PS/B3: antes eran 3 viajes en serie (catálogo `roles_app` entero, `roles_usuario`, perfil). Ahora los roles son UNA
+        // lectura con embed (`roles_usuario → roles_app`, la misma FK verificada de F-17) y el nombre va en paralelo.
+        return with(io) {
+            val codesQ = asyncUpstreamIo { adminSessionRoleCodes(actor) }
             // El nombre es de cortesía: si el perfil no se puede leer, la sesión se sirve igual y sin nombre.
-            nombre = runCatching { resolveUserDisplayName(actor) }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() },
-            roles = codes,
-            esSuperadmin = CanonicalAuthorization.hasSuperAdmin(codes),
-            esAdmin = CanonicalAuthorization.hasAdmin(codes),
-        )
+            val nameQ = asyncUpstreamIo { runCatching { resolveUserDisplayName(actor) }.getOrNull() }
+            val codes = codesQ.await()
+            AdminSessionDto(
+                usuarioId = actor,
+                nombre = nameQ.await()?.trim()?.takeIf { it.isNotEmpty() },
+                roles = codes,
+                esSuperadmin = CanonicalAuthorization.hasSuperAdmin(codes),
+                esAdmin = CanonicalAuthorization.hasAdmin(codes),
+            )
+        }
     }
+
+    /** Códigos de rol del usuario en minúsculas, sin vacíos ni repetidos y ordenados, en UNA lectura (embed `!inner`). */
+    private fun adminSessionRoleCodes(usuarioId: String): List<String> =
+        request("GET", "/rest/v1/roles_usuario?select=roles_app!inner(codigo)&usuario_id=eq.$usuarioId", null)
+            .decodeList<RolUsuarioCodigoRow>()
+            .mapNotNull { it.rolesApp?.codigo?.trim()?.lowercase() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted()
 
     // ---------- PLANES DE SUSCRIPCIÓN (planes_suscripcion + beneficios_plan) ----------
 
