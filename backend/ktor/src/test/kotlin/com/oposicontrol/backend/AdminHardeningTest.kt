@@ -95,7 +95,7 @@ class AdminHardeningTest {
     @Test
     fun theAllowlistParsesIpsAndCidrsAndFailsTheStartOnGarbage() {
         val allow = AdminIpAllowlist.fromEnvironment(
-            mapOf(ADMIN_IP_ALLOWLIST_ENV to "203.0.113.4, 198.51.100.0/24 ,2001:db8::/32", TRUSTED_PROXY_HOSTS_ENV to "172.18.0.1")::get,
+            mapOf(ADMIN_IP_ALLOWLIST_ENV to "203.0.113.4, 198.51.100.0/24 ,2001:db8::/32", ADMIN_TRUSTED_PROXY_HOSTS_ENV to "172.18.0.1")::get,
         )
         assertTrue(allow.enabled)
         assertTrue(allow.allows("203.0.113.4"))
@@ -115,7 +115,7 @@ class AdminHardeningTest {
 
     @Test
     fun forwardedForIsOnlyTrustedFromTheConfiguredProxy() {
-        val allow = AdminIpAllowlist.fromEnvironment(mapOf(ADMIN_IP_ALLOWLIST_ENV to "203.0.113.4", TRUSTED_PROXY_HOSTS_ENV to "172.18.0.1")::get)
+        val allow = AdminIpAllowlist.fromEnvironment(mapOf(ADMIN_IP_ALLOWLIST_ENV to "203.0.113.4", ADMIN_TRUSTED_PROXY_HOSTS_ENV to "172.18.0.1")::get)
         assertEquals("203.0.113.4", allow.clientIp("172.18.0.1", "1.1.1.1, 203.0.113.4"))
         assertEquals("10.9.9.9", allow.clientIp("10.9.9.9", "203.0.113.4"), "un par cualquiera no puede elegir su IP")
         assertEquals("172.18.0.1", allow.clientIp("172.18.0.1", "basura"))

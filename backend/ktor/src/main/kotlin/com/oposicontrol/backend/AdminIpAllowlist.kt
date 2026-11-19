@@ -11,7 +11,7 @@ import java.net.InetAddress
  *
  * - `ADMIN_IP_ALLOWLIST`: IPs o CIDR separados por comas (`203.0.113.4, 198.51.100.0/24, 2001:db8::/32`). VACIA o ausente =
  *   desactivada (el comportamiento de siempre). Una entrada invalida hace fallar el ARRANQUE (nunca se ignora en silencio).
- * - `TRUSTED_PROXY_HOSTS` (mismo nombre y formato que en bot): IPs literales del proxy cuyo `X-Forwarded-For` se cree. Solo
+ * - `ADMIN_TRUSTED_PROXY_HOSTS` (mismo formato que TRUSTED_PROXY_HOSTS de bot; nombre propio porque cada variable vive en UN solo env): IPs literales del proxy cuyo `X-Forwarded-For` se cree. Solo
  *   si el par TCP es uno de ellos se usa el ULTIMO valor de `X-Forwarded-For` (el que escribe nuestro Caddy con
  *   `header_up X-Forwarded-For {remote_host}`, que REEMPLAZA la cabecera del cliente). Sin proxy de confianza se usa el par.
  *
@@ -22,7 +22,7 @@ import java.net.InetAddress
  * Rechazo: 403 ADMIN_IP_NOT_ALLOWED antes de verificar el JWT ni tocar Supabase.
  */
 internal const val ADMIN_IP_ALLOWLIST_ENV = "ADMIN_IP_ALLOWLIST"
-internal const val TRUSTED_PROXY_HOSTS_ENV = "TRUSTED_PROXY_HOSTS"
+internal const val ADMIN_TRUSTED_PROXY_HOSTS_ENV = "ADMIN_TRUSTED_PROXY_HOSTS"
 
 internal class IpCidr private constructor(private val network: ByteArray, private val prefix: Int) {
     fun contains(address: ByteArray): Boolean {
@@ -86,12 +86,12 @@ internal class AdminIpAllowlist(
             val ranges = entries.map { entry ->
                 IpCidr.parse(entry) ?: error("$ADMIN_IP_ALLOWLIST_ENV: entrada no valida (se esperan IPs o CIDR literales separados por comas).")
             }
-            val proxies = environment(TRUSTED_PROXY_HOSTS_ENV).orEmpty().split(',').map(String::trim).filter(String::isNotEmpty).toSet()
+            val proxies = environment(ADMIN_TRUSTED_PROXY_HOSTS_ENV).orEmpty().split(',').map(String::trim).filter(String::isNotEmpty).toSet()
             if (proxies.isEmpty()) {
                 AllowlistLogger.warn(
                     "{} activa sin {}: se usa la IP del par TCP (detras de Caddy/Docker seria la del proxy y bloquearia todo)",
                     ADMIN_IP_ALLOWLIST_ENV,
-                    TRUSTED_PROXY_HOSTS_ENV,
+                    ADMIN_TRUSTED_PROXY_HOSTS_ENV,
                 )
             }
             AllowlistLogger.info("{} activa: {} entradas", ADMIN_IP_ALLOWLIST_ENV, ranges.size)
