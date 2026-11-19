@@ -235,6 +235,19 @@ internal class JwtRejectedException(message: String) : IllegalStateException(mes
 internal val JwtVerificationLogger: org.slf4j.Logger = org.slf4j.LoggerFactory.getLogger("OC-KTOR-JWT")
 
 /**
+ * C3: descargas del JWKS fallidas (red, HTTP no 2xx, cuerpo ilegible). En Prometheus `jwks_refresh_failures_total`; alerta
+ * `JwksRefreshFailing`. Una por intento real (el anti-tormenta de 5 s no cuenta los fallos servidos desde la cache negativa).
+ */
+internal const val JWKS_REFRESH_FAILURES_METRIC = "jwks.refresh.failures"
+private val jwksRefreshFailures: io.micrometer.core.instrument.Counter by lazy {
+    io.micrometer.core.instrument.Counter.builder(JWKS_REFRESH_FAILURES_METRIC)
+        .description("Descargas del JWKS de Supabase fallidas")
+        .register(BackendPrometheusMetrics.registry)
+}
+
+internal fun recordJwksRefreshFailure() = jwksRefreshFailures.increment()
+
+/**
  * MASTER5-OBS-002: un token rechazado acaba en 401 en [surface]. Un rechazo esperado (firma, emisor, caducidad,
  * formato: [com.auth0.jwt.exceptions.JWTVerificationException] o [JwtRejectedException]) lo provoca cualquiera sin
  * autenticar: DEBUG, solo la clase. Cualquier otra excepcion es un fallo del verificador (un bug o una clave del JWKS
@@ -504,10 +517,12 @@ class SupabaseJwtVerifier(
                 fetchJwks()
             } catch (io: java.io.IOException) {
                 lastFailure = io
+                recordJwksRefreshFailure()
                 throw io
             } catch (bad: Exception) {
                 val wrapped = java.io.IOException(bad.message ?: "JWKS no disponible", bad)
                 lastFailure = wrapped
+                recordJwksRefreshFailure()
                 throw wrapped
             }
             // MASTER5-SEC-001: claves y fallo se publican ANTES de [lastAttemptAt]: un lector sin lock

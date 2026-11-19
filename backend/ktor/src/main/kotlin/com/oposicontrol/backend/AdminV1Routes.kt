@@ -8242,7 +8242,7 @@ class AdminV1Gateway private constructor(
         ).decodeList<ProductoComercialRow>().firstOrNull()
             ?: error("El producto comercial no se pudo guardar.")
 
-        registrarAuditoria("producto_comercial_guardado", "productos_comerciales", id)
+        registrarAuditoria("producto_comercial_guardado", "productos_comerciales", id, required = true)
         return saved.toDto(tarifas = listTarifas(id))
     }
 
@@ -8291,7 +8291,7 @@ class AdminV1Gateway private constructor(
         ).decodeList<TarifaProductoRow>().firstOrNull()
             ?: error("La tarifa no se pudo guardar.")
 
-        registrarAuditoria("tarifa_producto_guardada", "tarifas_producto_comercial", id)
+        registrarAuditoria("tarifa_producto_guardada", "tarifas_producto_comercial", id, required = true)
         return saved.toDto()
     }
 
@@ -8309,7 +8309,7 @@ class AdminV1Gateway private constructor(
             null,
         ).decodeList<TarifaProductoRow>().firstOrNull()
             ?: throw BackendDomainException("TARIFF_NOT_FOUND", HttpStatusCode.NotFound, "La tarifa no existe.")
-        request("DELETE", "/rest/v1/tarifas_producto_comercial?id=eq.$tarifa&producto_id=eq.$producto", null, prefer = "return=minimal")
+        // SEC-V1-15: ruta de dinero (precio que ve la app). La auditoria va ANTES y es REQUERIDA: sin rastro no se borra.
         registrarAuditoria(
             "tarifa_producto_eliminada",
             "tarifas_producto_comercial",
@@ -8321,7 +8321,9 @@ class AdminV1Gateway private constructor(
                 put("precio_centimos", JsonPrimitive(row.precioCentimos))
                 put("moneda", JsonPrimitive(row.moneda))
             },
+            required = true,
         )
+        request("DELETE", "/rest/v1/tarifas_producto_comercial?id=eq.$tarifa&producto_id=eq.$producto", null, prefer = "return=minimal")
     }
 
     /**
@@ -8353,10 +8355,7 @@ class AdminV1Gateway private constructor(
             )
         }
         val tarifas = listTarifas(id)
-        if (tarifas.isNotEmpty()) {
-            request("DELETE", "/rest/v1/tarifas_producto_comercial?producto_id=eq.$id", null, prefer = "return=minimal")
-        }
-        request("DELETE", "/rest/v1/productos_comerciales?id=eq.$id", null, prefer = "return=minimal")
+        // SEC-V1-15: ruta de dinero. Auditoria ANTES y REQUERIDA: sin rastro no se borra nada.
         registrarAuditoria(
             "producto_comercial_eliminado",
             "productos_comerciales",
@@ -8367,7 +8366,12 @@ class AdminV1Gateway private constructor(
                 put("tipo_producto", JsonPrimitive(row.tipoProducto))
                 put("tarifas", JsonPrimitive(tarifas.size))
             },
+            required = true,
         )
+        if (tarifas.isNotEmpty()) {
+            request("DELETE", "/rest/v1/tarifas_producto_comercial?producto_id=eq.$id", null, prefer = "return=minimal")
+        }
+        request("DELETE", "/rest/v1/productos_comerciales?id=eq.$id", null, prefer = "return=minimal")
     }
 
     // ---------- ESTADO DEL SISTEMA (agregación en Ktor) ----------
@@ -8725,7 +8729,7 @@ class AdminV1Gateway private constructor(
             marketUpsertBody(valid.copy(id = id).toRow(), "descripcion"),
             prefer = "resolution=merge-duplicates,return=representation",
         ).decodeList<PlanRow>().firstOrNull() ?: error("El plan no se pudo guardar.")
-        registrarAuditoria("plan_suscripcion_guardado", "planes_suscripcion", id)
+        registrarAuditoria("plan_suscripcion_guardado", "planes_suscripcion", id, required = true)
         return saved.toDto(listPlanBenefits(id))
     }
 
@@ -8753,7 +8757,7 @@ class AdminV1Gateway private constructor(
             sbJson.encodeToString(listOf(row)),
             prefer = "resolution=merge-duplicates,return=representation",
         ).decodeList<AdminPlanBenefitDto>().firstOrNull() ?: error("El beneficio no se pudo guardar.")
-        registrarAuditoria("beneficio_plan_guardado", "beneficios_plan", row.id)
+        registrarAuditoria("beneficio_plan_guardado", "beneficios_plan", row.id, required = true)
         return saved
     }
 
@@ -8765,13 +8769,15 @@ class AdminV1Gateway private constructor(
             .decodeList<PlanRow>()
             .isNotEmpty()
         if (!exists) throw BackendDomainException("PLAN_BENEFIT_NOT_FOUND", HttpStatusCode.NotFound, "El beneficio no existe.")
-        request("DELETE", "/rest/v1/beneficios_plan?id=eq.$beneficio&plan_id=eq.$plan", null, prefer = "return=minimal")
+        // SEC-V1-15: lo que incluye un plan de pago. Auditoria ANTES y REQUERIDA.
         registrarAuditoria(
             "beneficio_plan_eliminado",
             "beneficios_plan",
             beneficio,
             antes = buildJsonObject { put("plan_id", JsonPrimitive(plan)) },
+            required = true,
         )
+        request("DELETE", "/rest/v1/beneficios_plan?id=eq.$beneficio&plan_id=eq.$plan", null, prefer = "return=minimal")
     }
 
     /**
@@ -8799,7 +8805,7 @@ class AdminV1Gateway private constructor(
                     "Quítalos antes o desactiva el plan.",
             )
         }
-        request("DELETE", "/rest/v1/planes_suscripcion?id=eq.$id", null, prefer = "return=minimal")
+        // SEC-V1-15: plan de pago. Auditoria ANTES y REQUERIDA: sin rastro no se borra.
         registrarAuditoria(
             "plan_eliminado",
             "planes_suscripcion",
@@ -8809,7 +8815,9 @@ class AdminV1Gateway private constructor(
                 put("nombre", JsonPrimitive(row.nombre))
                 put("nivel", JsonPrimitive(row.nivel))
             },
+            required = true,
         )
+        request("DELETE", "/rest/v1/planes_suscripcion?id=eq.$id", null, prefer = "return=minimal")
     }
 
     // ---------- OPOSITICKETS (concesión administrativa + resumen) ----------
@@ -8912,7 +8920,7 @@ class AdminV1Gateway private constructor(
             marketUpsertBody(row, "descripcion"),
             prefer = "resolution=merge-duplicates,return=representation",
         ).decodeList<AdminTicketPackDto>().firstOrNull() ?: error("El pack no se pudo guardar.")
-        registrarAuditoria("pack_opositickets_guardado", "paquetes_opositickets", row.id)
+        registrarAuditoria("pack_opositickets_guardado", "paquetes_opositickets", row.id, required = true)
         return saved
     }
 
@@ -8934,7 +8942,7 @@ class AdminV1Gateway private constructor(
             marketUpsertBody(row, "descripcion", "precio_tickets", "precio_centimos", "seccion", "usos", "duracion_horas", "multiplicador"),
             prefer = "resolution=merge-duplicates,return=representation",
         ).decodeList<AdminServiceDto>().firstOrNull() ?: error("El servicio no se pudo guardar.")
-        registrarAuditoria("servicio_market_guardado", "servicios", row.id)
+        registrarAuditoria("servicio_market_guardado", "servicios", row.id, required = true)
         return saved
     }
 
@@ -8993,7 +9001,7 @@ class AdminV1Gateway private constructor(
             marketUpsertBody(row, "valido_desde", "valido_hasta"),
             prefer = "resolution=merge-duplicates,return=representation",
         ).decodeList<AdminPromotionDto>().firstOrNull() ?: error("La promoción no se pudo guardar.")
-        registrarAuditoria("promocion_guardada", "promociones", row.id)
+        registrarAuditoria("promocion_guardada", "promociones", row.id, required = true)
         // Se devuelve con su recuento de usos, como en el listado: antes volvia sin el y el panel, que sustituye la fila
         // por la respuesta, dejaba de ensenar los usos hasta refrescar. Si el recuento no se puede leer, sin dato (null).
         val usos = runCatching { exactCount("/rest/v1/usos_promocion_usuario?select=id&promocion_id=eq.${row.id}") }.getOrNull()
