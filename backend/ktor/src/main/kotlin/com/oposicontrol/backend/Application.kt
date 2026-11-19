@@ -526,10 +526,17 @@ fun Application.module() {
     val consumerOnly = serverProfile == ServerProfile.CONSUMER
     // `control` no monta ninguna ruta de consumidor: no construye el runtime de auth (ni exige Valkey/GoTrue). `bot` y
     // `consumer` lo exigen; `combined` lo monta solo si esta configurado (historico).
+    // SEC-V1-10: deny-list de sesiones en el MISMO Valkey que el limitador del perfil (SessionRevocation.kt). Falla cerrado.
+    val sessionRevocations = sessionRevocationStoreFromEnvironment(serverProfile)
+    sessionRevocations?.let { store -> monitor.subscribe(ApplicationStopped) { runCatching { store.close() } } }
     val authRuntime = if (serverProfile == ServerProfile.CONTROL) {
         null
     } else {
-        OposiBotsAuthRuntime.fromEnvironment(json, required = consumerOnly || serverProfile == ServerProfile.BOT)
+        OposiBotsAuthRuntime.fromEnvironment(
+            json,
+            required = consumerOnly || serverProfile == ServerProfile.BOT,
+            sessionRevocations = sessionRevocations,
+        )
     }
     // MASTER-ARCH-008: cierre ordenado de los recursos del runtime de auth (Valkey, HttpClient) al parar.
     authRuntime?.let { runtime -> monitor.subscribe(ApplicationStopped) { runtime.close() } }
@@ -576,7 +583,7 @@ fun Application.module() {
     val appV1Gateway = AppV1Gateway.fromEnvironment(json)
         ?: error(missingSupabaseConfigurationMessage("servir app API V1 desde Ktor"))
     val supabaseUrl = System.getenv("SUPABASE_URL")?.trimEnd('/').orEmpty()
-    val jwtVerifier = SupabaseJwtVerifier(supabaseUrl, json)
+    val jwtVerifier = SupabaseJwtVerifier(supabaseUrl, json, revocationCheck = sessionRevocations?.let { it::isRevoked })
     // MASTER6-AUTH-008: precarga del JWKS de mejor esfuerzo, fuera del arranque (pool IO, acotada por JWKS_FETCH_TIMEOUT):
     // la primera rafaga de peticiones ya no encuentra la cache vacia.
     if (supabaseUrl.isNotBlank()) launch(kotlinx.coroutines.Dispatchers.IO) { jwtVerifier.warmUp() }
@@ -662,6 +669,7 @@ fun Application.module() {
         // E2: `Idempotency-Key` opcional de respuesta de soporte y advertencia de moderacion (mismo almacen que noticias).
         adminIdempotencyStore = if (serverProfile.mountsControl) PostgrestIdempotencyStore.fromEnvironment() else null,
         admissionSettings = if (serverProfile.mountsBot) AdmissionSettings.fromEnvironment() else AdmissionSettings(enabled = false),
+        sessionRevocations = sessionRevocations,
     )
     configureServerProfile(serverProfile, json, routingDeps)
 }
@@ -758,6 +766,8 @@ internal class CombinedRoutingDeps(
     internal val adminIdempotencyStore: IdempotencyStore? = null,
     /** CERT-LOAD-1000: admision y plazo del perfil bot (AdmissionControl.kt). Pruebas: defectos; produccion: entorno. */
     internal val admissionSettings: AdmissionSettings = AdmissionSettings(),
+    /** SEC-V1-10: deny-list de sesiones (baja de cuenta en control). `null` = sin lista (pruebas, desarrollo sin limitador). */
+    internal val sessionRevocations: SessionRevocationStore? = null,
 )
 
 /** Perfil historico: todo. Conjunto de rutas identico al de siempre. */
@@ -879,7 +889,7 @@ internal fun Route.installControlRoutes(deps: CombinedRoutingDeps, includeIntern
             // MASTER-OBS-002: el `sub` del JWT como actor de toda auditoría administrativa.
             installAdminAuditActor()
             adminRoutes(adminGateway, adminV1Gateway)
-            adminV1Routes(adminV1Gateway, deps.adminIdempotencyStore)
+            adminV1Routes(adminV1Gateway, deps.adminIdempotencyStore, deps.sessionRevocations)
             adminControlV1Routes(adminV1Gateway.controlV1)
             // FA11: noticias canonicas de administracion (D4-01..D4-11), mismo servicio que `/content/noticias*`.
             adminNewsRoutes(deps.newsRuntime)

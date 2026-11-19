@@ -194,6 +194,8 @@ internal class OposiBotsAuthRuntime(
      * quedarse sin guarda por omision. [fromConfiguration] cablea la real; las pruebas pasan su doble de forma explicita.
      */
     val accessRequestMailGuard: AccessRequestMailGuard,
+    /** SEC-V1-10: deny-list de sesiones (logout). El proceso la cierra (Application.module); el runtime no. */
+    val sessionRevocations: SessionRevocationStore? = null,
 ) : AutoCloseable {
     /**
      * MASTER-ARCH-008: cierre ordenado (cliente Valkey del limitador y `HttpClient` del gateway) al parar la
@@ -212,9 +214,14 @@ internal class OposiBotsAuthRuntime(
     }
 
     companion object {
-        fun fromEnvironment(json: Json, required: Boolean, jwtVerifier: SupabaseJwtVerifier? = null): OposiBotsAuthRuntime? {
+        fun fromEnvironment(
+            json: Json,
+            required: Boolean,
+            jwtVerifier: SupabaseJwtVerifier? = null,
+            sessionRevocations: SessionRevocationStore? = null,
+        ): OposiBotsAuthRuntime? {
             val configuration = OposiBotsAuthConfiguration.fromEnvironment(required) ?: return null
-            return fromConfiguration(configuration, json, jwtVerifier)
+            return fromConfiguration(configuration, json, jwtVerifier, sessionRevocations)
         }
 
         /**
@@ -226,11 +233,18 @@ internal class OposiBotsAuthRuntime(
             configuration: OposiBotsAuthConfiguration,
             json: Json,
             jwtVerifier: SupabaseJwtVerifier? = null,
+            sessionRevocations: SessionRevocationStore? = null,
         ): OposiBotsAuthRuntime {
             val accessRequests = accessRequestMailGuard(configuration)
             val bindingTransport = SupabaseRequestTransport(configuration.supabaseUrl, SupabaseRequestAuthPolicy(configuration.secretKey))
             val codeBinding = PostgrestEmailCodeBinding(rpc = { function, body -> bindingTransport.send("POST", "/rest/v1/rpc/$function", body) })
-            val gateway = SupabaseOposiBotsAuthGateway(configuration, json, accessRequestSessionGate = accessRequests, codeBinding = codeBinding)
+            val gateway = SupabaseOposiBotsAuthGateway(
+                configuration,
+                json,
+                accessRequestSessionGate = accessRequests,
+                codeBinding = codeBinding,
+                sessionRevocations = sessionRevocations,
+            )
             return OposiBotsAuthRuntime(
                 configuration = configuration,
                 gateway = gateway,
@@ -239,10 +253,15 @@ internal class OposiBotsAuthRuntime(
                 canonical = canonicalProfileRuntime(
                     configuration = configuration,
                     authProvider = gateway,
-                    verifier = jwtVerifier ?: SupabaseJwtVerifier(configuration.supabaseUrl, json),
+                    verifier = jwtVerifier ?: SupabaseJwtVerifier(
+                        configuration.supabaseUrl,
+                        json,
+                        revocationCheck = sessionRevocations?.let { it::isRevoked },
+                    ),
                     json = json,
                 ),
                 accessRequestMailGuard = accessRequests,
+                sessionRevocations = sessionRevocations,
             )
         }
 

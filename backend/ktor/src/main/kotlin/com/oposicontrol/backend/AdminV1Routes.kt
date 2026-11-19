@@ -337,7 +337,10 @@ internal fun String.toForoSnippet(maxLength: Int = 240): String {
  * [idempotency]: almacen del `Idempotency-Key` OPCIONAL de la respuesta de soporte y de la advertencia de moderacion (E2).
  * `null` = una peticion CON clave falla cerrada (500); sin clave, como siempre.
  */
-fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore? = null) {
+fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore? = null) = adminV1Routes(gateway, idempotency, null)
+
+/** SEC-V1-10: [sessionRevocations] = deny-list; al dar de baja una cuenta se revocan sus access tokens vivos. */
+internal fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore?, sessionRevocations: SessionRevocationStore?) {
     route("/api/v1/admin") {
         // F-10: todas las llamadas al gateway, en `withUpstreamIo` (el porqué, en el
         // bloque de comentario de `/examenes`, justo debajo). F-06: los `{id}` que
@@ -1350,7 +1353,19 @@ fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore? 
                 val body = call.receive<AdminAccountStatusRequest>()
                 val actorId = actorIdFromPrincipalName(call.principal<UserIdPrincipal>()?.name)
                 call.response.header(HttpHeaders.CacheControl, ModerationQueries.NO_STORE)
-                call.respond(withUpstreamIo { gateway.setAccountStatus(userId, body.estado, body.motivo, actorId) })
+                val result = withUpstreamIo { gateway.setAccountStatus(userId, body.estado, body.motivo, actorId) }
+                // SEC-V1-10: una cuenta dada de baja pierde YA sus access tokens vivos (antes valian hasta su `exp` donde no se
+                // mira `estado_cuenta`, p. ej. el JWT de un admin en control). Tambien si ya estaba de baja (`cambiado=false`):
+                // asi un reintento tras un fallo de Valkey completa la revocacion. Valkey caido = 503 (fail closed, reintentable:
+                // el cambio de estado es idempotente).
+                if (result.estado == ACCOUNT_STATUS_BLOCKED && sessionRevocations != null) {
+                    try {
+                        withUpstreamIo { sessionRevocations.revokeAllUserTokens(result.usuarioId) }
+                    } catch (unavailable: java.io.IOException) {
+                        throw CanonicalErrorCode.UPSTREAM_UNAVAILABLE.exception(retryAfterSeconds = 5, cause = unavailable)
+                    }
+                }
+                call.respond(result)
             }
             post("/{id}/tickets") {
                 // MASTER6-SEC-001: el id de ruta se valida antes de tocar nada (el gateway lo repite).

@@ -268,6 +268,12 @@ class SupabaseJwtVerifier(
     private val client: HttpClient = sharedUpstreamHttpClient,
     /** MASTER2-AUTH-004: timeout propio y corto del JWKS (antes UPSTREAM_REQUEST_TIMEOUT, ~20 s). */
     private val fetchTimeout: java.time.Duration = JWKS_FETCH_TIMEOUT,
+    /**
+     * SEC-V1-10: `(session_id, sub, iat) -> revocado?` (deny-list de Valkey, `SessionRevocationStore.isRevoked`). Un token
+     * revocado es [JwtRejectedException] (401); si la lista no responde, [java.io.IOException] (503, fail closed).
+     * `null` = sin lista (pruebas y desarrollo sin limitador).
+     */
+    private val revocationCheck: ((sessionId: String?, subject: String, issuedAtEpochSeconds: Long?) -> Boolean)? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val issuer = "$supabaseUrl/auth/v1"
@@ -314,10 +320,16 @@ class SupabaseJwtVerifier(
         val verified = JWT.require(Algorithm.ECDSA256(key, null)).withIssuer(issuer).withAudience("authenticated").build().verify(token)
         if (verified.expiresAt == null) throw JwtRejectedException("token sin exp")
         val subject = verified.subject ?: throw JwtRejectedException("token sin sub")
+        val issuedAt = verified.issuedAt?.toInstant()?.epochSecond
+        val sessionId = verified.getClaim("session_id").asString()?.takeIf(String::isNotBlank)
+        // SEC-V1-10: DESPUES de la firma (un token falso no consulta Valkey). IOException = lista caida -> 503.
+        if (revocationCheck?.invoke(sessionId, subject, issuedAt) == true) throw JwtRejectedException("sesion revocada")
         return VerifiedJwtClaims(
             subject = subject,
-            issuedAt = verified.issuedAt?.toInstant()?.epochSecond,
+            issuedAt = issuedAt,
             authTimes = amrTimestamps(verified.payload),
+            sessionId = sessionId,
+            expiresAt = verified.expiresAt.toInstant().epochSecond,
         )
     }
 

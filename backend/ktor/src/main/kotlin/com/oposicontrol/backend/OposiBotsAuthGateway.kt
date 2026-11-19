@@ -104,6 +104,8 @@ internal class SupabaseOposiBotsAuthGateway(
     private val profileDirectory: CanonicalProfileDirectory? = null,
     /** FA39: binding of the email-link code to the requesting device; `null` = disabled (tests / legacy wiring). */
     private val codeBinding: EmailCodeBinding? = null,
+    /** SEC-V1-10: deny-list de sesiones; al cambiar la contrasena se revocan los access tokens vivos del usuario. */
+    private val sessionRevocations: SessionRevocationStore? = null,
 ) : OposiBotsAuthGateway, AuthProviderClient, AutoCloseable {
     /** MASTER-ARCH-008: libera el `HttpClient` (lo llama [OposiBotsAuthRuntime.close] al parar la aplicacion). */
     override fun close() {
@@ -351,6 +353,24 @@ internal class SupabaseOposiBotsAuthGateway(
         // MASTER-AUTH-006: contraseña cambiada -> se revocan TODAS las sesiones y refresh tokens del usuario (incluida
         // la de recuperacion). Mejor esfuerzo: la contraseña ya cambio, un fallo aqui no convierte el reset en error.
         revokeMintedSession(recovery.accessToken, context, scope = "global")
+        revokeLiveAccessTokensAfterPasswordChange(recovery.user.id)
+    }
+
+    /**
+     * SEC-V1-10: GoTrue ya mato los refresh tokens; los access tokens vivos de otros dispositivos seguirian valiendo hasta su
+     * `exp`. Se corta en la deny-list todo token del usuario emitido hasta ahora. Mejor esfuerzo (la contraseña YA cambio y el
+     * token de recuperacion ya se consumio: fallar aqui dejaria al usuario sin poder repetir): un fallo queda en WARN y en
+     * `session_revocation_failures_total{op="write"}` (alerta SessionRevocationWriteFailures).
+     */
+    private suspend fun revokeLiveAccessTokensAfterPasswordChange(userId: String) {
+        val store = sessionRevocations ?: return
+        try {
+            withUpstreamIo { store.revokeAllUserTokens(userId) }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            GatewayLogger.warn("reset: live access tokens not revoked after password change ({})", failure::class.simpleName)
+        }
     }
 
     override suspend fun google(
