@@ -292,7 +292,8 @@ class SupabaseNewsGateway private constructor(
         val objectName = file.fileName.sanitizeStorageSegment().withExtensionFor(optimized.mimeType)
         val objectPath = "news/${UUID.randomUUID()}/$objectName"
         transport.storageEnsureBucket(newsAssetsBucket, public = true)
-        transport.storagePut(newsAssetsBucket, objectPath, optimized.bytes, optimized.mimeType, upsert = true)
+        // PS/B8: carpeta con uuid nuevo por subida (`news/{uuid}/...`): el objeto no cambia de bytes.
+        transport.storagePut(newsAssetsBucket, objectPath, optimized.bytes, optimized.mimeType, upsert = true, cacheControl = IMMUTABLE_OBJECT_CACHE_CONTROL)
         return NewsStoredAsset(
             path = objectPath,
             publicUrl = transport.storagePublicUrl(newsAssetsBucket, objectPath),

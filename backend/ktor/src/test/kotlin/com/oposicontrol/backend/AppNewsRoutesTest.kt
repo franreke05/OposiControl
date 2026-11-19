@@ -208,7 +208,9 @@ class AppNewsRoutesTest {
         val response = client.getAs("/api/v1/app/noticias")
         val body = response.bodyAsText()
         assertEquals(HttpStatusCode.OK, response.status, body)
-        assertEquals("private, no-store", response.headers[HttpHeaders.CacheControl])
+        // PS/B8 (FA59): el feed D4-18 es private, max-age=60 con ETag de contenido.
+        assertEquals("private, max-age=60", response.headers[HttpHeaders.CacheControl])
+        assertTrue(response.headers[HttpHeaders.ETag].orEmpty().startsWith("\"c-"))
         assertConforms("D4-18", body)
         assertEquals(listOf(uuid(2), uuid(1), uuid(3)), ids(body))
         assertNull(obj(body)["nextCursor"])

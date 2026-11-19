@@ -35,7 +35,8 @@ class SupabaseV1Gateway private constructor(
     fun listEspecialidades(): List<V1EspecialidadDto> {
         return request(
             method = "GET",
-            path = "/rest/v1/especialidades?select=*&activa=eq.true&order=nombre.asc,id.asc",
+            // PS/B8: solo las columnas que lee [toV1EspecialidadDto] (+ `activa`, que filtra abajo).
+            path = "/rest/v1/especialidades?select=id,nombre,slug,activa&activa=eq.true&order=nombre.asc,id.asc",
             body = null,
         )
             .decodeList<JsonObject>()
@@ -45,7 +46,7 @@ class SupabaseV1Gateway private constructor(
 
     fun listExamenes(filters: V1ExamenesFilter): List<V1ExamenDto> {
         val path = buildString {
-            append("/rest/v1/examenes?select=*")
+            append("/rest/v1/examenes?select=$V1_EXAMEN_COLUMNS")
             append("&activo=eq.true")
             // Mismo filtro que la ruta autenticada: sin él, un examen sin publicar es
             // visible para cualquiera y sin sesión, justo donde un usuario logueado
@@ -66,7 +67,7 @@ class SupabaseV1Gateway private constructor(
     fun getExamen(examenId: String): V1ExamenDto? {
         return request(
             method = "GET",
-            path = "/rest/v1/examenes?select=*&id=eq.${examenId.toPostgrestValue()}" +
+            path = "/rest/v1/examenes?select=$V1_EXAMEN_COLUMNS&id=eq.${examenId.toPostgrestValue()}" +
                 "&activo=eq.true${publishedByNow()}&limit=1",
             body = null,
         )
@@ -157,6 +158,10 @@ private fun JsonObject.toV1EspecialidadDto(): V1EspecialidadDto? {
         slug = slug,
     )
 }
+
+/** PS/B8: las columnas que lee [toV1ExamenDto] (+ `activo`, que se vuelve a comprobar); comprobadas contra `examenes` en MAIN. */
+private const val V1_EXAMEN_COLUMNS =
+    "id,codigo_examen,especialidad_id,comunidad_id,titulo,descripcion,tipo_examen,tipo_acceso,total_preguntas,duracion_minutos,anio,es_oficial,publicado_en,activo"
 
 private fun JsonObject.toV1ExamenDto(): V1ExamenDto? {
     val id = primitiveText("id") ?: return null

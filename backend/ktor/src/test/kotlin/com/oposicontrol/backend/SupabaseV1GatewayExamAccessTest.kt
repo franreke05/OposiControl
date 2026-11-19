@@ -106,7 +106,7 @@ class SupabaseV1GatewayExamAccessTest {
 
         assertEquals(HttpStatusCode.OK, client.get("/v1/examenes/$examenId").status)
         assertEquals(HttpStatusCode.OK, client.get("/v1/examenes").status)
-        assertTrue(uris.none { it.contains("preguntas") }, "the exam reads never touch questions: $uris")
+        assertTrue(uris.none { it.contains("/rest/v1/preguntas") }, "the exam reads never touch questions: $uris")
     }
 
     @Test fun theRetiredRouteIsRegisteredAsLegacyWithoutASuccessorLink() {

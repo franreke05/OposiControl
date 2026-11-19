@@ -286,11 +286,18 @@ class SupabaseRequestTransport internal constructor(
         bytes: ByteArray,
         contentType: String,
         upsert: Boolean = false,
+        /**
+         * PS/B8: `Cache-Control` que Storage guarda con el objeto y devuelve al servirlo. Solo para rutas que NUNCA se reescriben
+         * con otro contenido (de contenido o con un uuid nuevo por subida): ahi va [IMMUTABLE_OBJECT_CACHE_CONTROL]. `null` = el
+         * defecto de Storage.
+         */
+        cacheControl: String? = null,
     ): String {
         val url = "$baseUrl/storage/v1/object/$bucket/${encodeObjectPath(objectPath)}"
         val builder = newAbsoluteBuilder(absoluteUrl = url, scope = SupabaseAuthScope.Elevated)
             .header("Content-Type", contentType)
         if (upsert) builder.header("x-upsert", "true")
+        if (cacheControl != null) builder.header("cache-control", cacheControl)
         UpstreamDeadlineGuard.beforeCall("PUT", url, requestTimeout.toMillis())
         val response = try {
             client.send(
@@ -591,3 +598,9 @@ data class SupabasePage(val body: String, val total: Int)
 data class SupabaseRawResponse(val status: Int, val body: String) {
     val ok: Boolean get() = status in 200..299
 }
+
+/**
+ * PS/B8: un objeto cuya ruta cambia con su contenido (sha256) o con un uuid nuevo en cada subida nunca cambia de bytes:
+ * el cliente y cualquier cache pueden guardarlo un año sin revalidar.
+ */
+internal const val IMMUTABLE_OBJECT_CACHE_CONTROL = "max-age=31536000, immutable"

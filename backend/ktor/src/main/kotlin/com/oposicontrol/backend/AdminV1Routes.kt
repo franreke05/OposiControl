@@ -9386,7 +9386,8 @@ class AdminV1Gateway private constructor(
         val bucket = examResourcesBucket()
         ensureStorageBucketExists(bucket)
         val objectPath = "exam-covers/${existing.id.lowercase()}/${UUID.randomUUID().toString().lowercase()}.$extension"
-        transport.storagePut(bucket, objectPath, finalBytes, mime, upsert = false)
+        // PS/B8: uuid nuevo por subida y sin upsert: el objeto no se reescribe nunca.
+        transport.storagePut(bucket, objectPath, finalBytes, mime, upsert = false, cacheControl = IMMUTABLE_OBJECT_CACHE_CONTROL)
         val saved = try {
             // Concurrencia (Nuclear Review Finding 1): el PATCH sólo se aplica si la
             // portada sigue siendo la que se leyó arriba. Si otra escritura ganó la

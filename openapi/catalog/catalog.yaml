@@ -14,7 +14,7 @@ components:
         x-pagination: CURSOR
         x-idempotency: NONE
         x-error-codes: [VALIDATION, INVALID_CURSOR, UNAUTHENTICATED, RATE_LIMITED, INTERNAL, UPSTREAM_ERROR]
-        description: 'Keyset (publicado_en desc, id). accessState comes from CheckExamAccess. The tipoExamen filter also accepts the legacy synonym of razonado on reads (normalized server-side, never emitted). especialidadId is a single-id filter, never a list; the specialty of an exam is fixed by the exam, and the user has exactly one active specialty (DEC-002).'
+        description: 'Keyset (publicado_en desc, id). accessState comes from CheckExamAccess. The tipoExamen filter also accepts the legacy synonym of razonado on reads (normalized server-side, never emitted). especialidadId is a single-id filter, never a list; the specialty of an exam is fixed by the exam, and the user has exactly one active specialty (DEC-002). FA59 (PS/B8 2026-11-19): strong content ETag on the 200 (a hash of the page as served to this caller, accessState and signed cover URLs included; a signed cover URL is reused for about 50 minutes, so the page stays stable meanwhile); send it back in If-None-Match and the answer is 304 Not Modified (no body) while the page did not change. Cache private, max-age=60.'
         security:
           - bearerAuth: []
         parameters:
@@ -46,9 +46,20 @@ components:
             schema:
               type: boolean
               default: false
+          - name: If-None-Match
+            in: header
+            required: false
+            description: 'FA59: the ETag of a previous 200 for the same query.'
+            schema:
+              type: string
         responses:
           '200':
             description: 'Exam page.'
+            headers:
+              Cache-Control:
+                $ref: '#/components/headers/PrivateMaxAge60'
+              ETag:
+                $ref: '#/components/headers/ContentETag'
             content:
               application/json:
                 schema:
@@ -63,6 +74,13 @@ components:
                             $ref: '#/components/schemas/AppExamSummary'
                         facets:
                           $ref: '#/components/schemas/AppExamFacets'
+          '304':
+            description: 'FA59: the page did not change since the If-None-Match ETag (no body).'
+            headers:
+              Cache-Control:
+                $ref: '#/components/headers/PrivateMaxAge60'
+              ETag:
+                $ref: '#/components/headers/ContentETag'
           '400':
             $ref: '../common/errors.yaml#/components/responses/BadRequest'
           '401':
@@ -2064,6 +2082,17 @@ components:
         enum: ['private, no-cache']
     ContentVersionETag:
       description: 'Strong ETag of the four tokens (quoted). Send it back in If-None-Match.'
+      required: true
+      schema:
+        type: string
+    PrivateMaxAge60:
+      description: 'private, max-age=60 (FA59)'
+      required: true
+      schema:
+        type: string
+        enum: ['private, max-age=60']
+    ContentETag:
+      description: 'FA59: strong ETag (quoted) of the response body as served to this caller. Send it back in If-None-Match.'
       required: true
       schema:
         type: string
