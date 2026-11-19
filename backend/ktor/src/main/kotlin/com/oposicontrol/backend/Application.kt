@@ -1972,34 +1972,9 @@ internal class SupabaseContentGateway private constructor(
         return saved.toDto()
     }
 
-    fun uploadRecurso(
-        preguntaId: String,
-        resourceId: String,
-        tipoRecurso: String,
-        titulo: String,
-        orden: Int,
-        file: BackendUploadedFile,
-    ): RecursoPreguntaDto {
-        val databaseType = tipoRecurso.toDatabaseResourceType()
-        validateResourceMime(databaseType, file.mimeType)
-        val objectPath = "questions/${preguntaId.toIntId()}/${resourceId.sanitizeStorageSegment()}-${file.fileName}"
-        storageUpload(objectPath, file.mimeType, file.bytes)
-        val publicUrl = storagePublicUrl(objectPath)
-        return saveRecurso(
-            preguntaId = preguntaId,
-            input = RecursoPreguntaDto(
-                id = resourceId,
-                preguntaId = preguntaId,
-                tipoRecurso = databaseType,
-                titulo = titulo.ifBlank { file.fileName },
-                url = publicUrl,
-                storagePath = objectPath,
-                publicUrl = publicUrl,
-                mimeType = file.mimeType,
-                orden = orden,
-            ),
-        )
-    }
+    // C7 (2026-11-19): retirado `uploadRecurso` (subida legacy a `exam-resources` con URL PUBLICA `/object/public/...`).
+    // Sin llamadores: su ruta `/content/preguntas/{id}/recursos/{rid}/upload` ya respondia 410 (retiredLegacyWriter) y el
+    // material de pregunta se sube por `POST /api/v1/admin/preguntas/{id}/recursos/archivo` (bucket privado + URL firmada).
 
     fun deleteRecurso(preguntaId: String, resourceId: String) {
         val resource = request(
@@ -2068,40 +2043,6 @@ internal class SupabaseContentGateway private constructor(
         }
     }
 
-    private fun validateResourceMime(tipoRecurso: String, mimeType: String) {
-        val valid = when (tipoRecurso) {
-            "imagen" -> mimeType.startsWith("image/")
-            "audio" -> mimeType.startsWith("audio/")
-            "video" -> mimeType.startsWith("video/")
-            "texto" -> mimeType.startsWith("text/")
-            "documento" -> mimeType.startsWith("application/") || mimeType.startsWith("text/")
-            else -> false
-        }
-        require(valid) { "Tipo MIME $mimeType no permitido para $tipoRecurso." }
-    }
-
-    private fun storageUpload(objectPath: String, mimeType: String, bytes: ByteArray) {
-        ensureStorageBucketExists()
-        val encodedPath = objectPath.split('/').joinToString("/") { it.urlEncode() }
-        val path = "/storage/v1/object/$examResourcesBucket/$encodedPath"
-        val builder = HttpRequest.newBuilder(URI.create("$supabaseUrl$path"))
-            .timeout(UPSTREAM_REQUEST_TIMEOUT)
-            .supabaseElevatedAuth(serviceRoleKey)
-            .header("Content-Type", mimeType)
-            .header("x-upsert", "true")
-        val response = try {
-            client.send(
-                builder.POST(HttpRequest.BodyPublishers.ofByteArray(bytes)).build(),
-                HttpResponse.BodyHandlers.ofString(),
-            )
-        } catch (e: Exception) {
-            throw IllegalStateException("Supabase Storage network error on upload: ${e::class.simpleName}: ${e.message}", e)
-        }
-        if (response.statusCode() !in 200..299) {
-            throw IllegalStateException("Supabase Storage upload -> ${response.statusCode()}: ${response.body().take(300)}")
-        }
-    }
-
     private fun storageDelete(objectPath: String) {
         ensureStorageBucketExists()
         val encodedPath = objectPath.split('/').joinToString("/") { it.urlEncode() }
@@ -2130,10 +2071,8 @@ internal class SupabaseContentGateway private constructor(
      * bucket ya existe en el entorno vivo y Storage responde 409 sin tocar nada;
      * la bomba es de despliegue, no de ejecución.
      *
-     * Ojo a la consecuencia que esto NO arregla: `storagePublicUrl` compone
-     * `/object/public/…`, que sobre un bucket privado da 404. La portada de
-     * examen sigue dependiendo de que su bucket sea público. Servir recursos
-     * privados necesita URL firmada, que aún no existe (EXAM-008).
+     * C7 (2026-11-19): la subida legacy que componia URLs PUBLICAS (`storagePublicUrl`, `/object/public/…`) se retiro;
+     * aqui solo queda el borrado de objetos antiguos.
      */
     private fun ensureStorageBucketExists() {
         if (storageBucketChecked) return
@@ -2153,11 +2092,6 @@ internal class SupabaseContentGateway private constructor(
             return
         }
         throw IllegalStateException("Supabase Storage bucket check -> ${response.statusCode()}: ${response.body().take(300)}")
-    }
-
-    private fun storagePublicUrl(objectPath: String): String {
-        val encodedPath = objectPath.split('/').joinToString("/") { it.urlEncode() }
-        return "$supabaseUrl/storage/v1/object/public/$examResourcesBucket/$encodedPath"
     }
 
     private fun request(method: String, path: String, body: String?, prefer: String? = null): String {
