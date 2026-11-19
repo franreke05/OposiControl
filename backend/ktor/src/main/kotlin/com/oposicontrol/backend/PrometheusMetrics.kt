@@ -44,13 +44,25 @@ internal fun Application.installBackendPrometheusMetrics(
     install(MicrometerMetrics) {
         this.registry = registry
         metricName = KTOR_HTTP_METRIC
-        distributionStatisticConfig = DistributionStatisticConfig.Builder()
-            .percentilesHistogram(true)
-            .build()
+        distributionStatisticConfig = httpLatencyDistributionConfig()
     }
     registerSupabaseUpGauge(registry)
     registerBuildInfoGauge(registry)
 }
+
+/**
+ * PS/B2: tramos fijos de latencia HTTP, en segundos. Antes `percentilesHistogram(true)` publicaba ~70 tramos por cada
+ * combinacion de ruta/metodo/estado y raspar `/metrics` costaba 1-4 s. Ocho tramos bastan para lo que se consulta:
+ * los umbrales de alert_rules.yml (p95 > 1 s y p99 > 5 s en el plano bot) caen EXACTAMENTE en un borde (1 y 5), asi que
+ * `histogram_quantile` no interpola a traves del umbral, y el resto da resolucion a la latencia normal (50 ms - 10 s).
+ */
+internal val HTTP_LATENCY_SLO_SECONDS = doubleArrayOf(0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0)
+
+/** Para un Timer, Micrometer espera los SLO en NANOSEGUNDOS en [DistributionStatisticConfig]. */
+internal fun httpLatencyDistributionConfig(): DistributionStatisticConfig = DistributionStatisticConfig.Builder()
+    .percentilesHistogram(false)
+    .serviceLevelObjectives(*HTTP_LATENCY_SLO_SECONDS.map { it * 1_000_000_000.0 }.toDoubleArray())
+    .build()
 
 /** Serie `build_info{sha="..."} 1`: siempre 1; lo que informa es su etiqueta. Convencion habitual de Prometheus para publicar una version. */
 const val BUILD_INFO_METRIC = "build_info"
@@ -100,11 +112,11 @@ private val registriesWithBuildInfo: MutableSet<PrometheusMeterRegistry> =
 const val UPSTREAM_SUPABASE_UP_METRIC = "upstream_supabase_up"
 
 /**
- * Incidente 2026-10-10: Supabase estuvo 11 horas sin responder y nadie lo vio, porque ninguna metrica lo decia. El valor se
- * calcula al raspar `/metrics` con la MISMA sonda cacheada de `/health/ready` (un HEAD sin cuerpo, como mucho uno cada
- * 30 s por replica). Registrar dos veces devuelve el mismo medidor.
+ * Incidente 2026-10-10: Supabase estuvo 11 horas sin responder y nadie lo vio, porque ninguna metrica lo decia. Ademas:
+ * PS/B2: el valor es la ULTIMA respuesta guardada de la sonda de `/health/ready` ([cachedSupabaseReadiness]); raspar
+ * `/metrics` NO sondea (si caduco, se pide una sonda en segundo plano). Registrar dos veces devuelve el mismo medidor.
  */
-internal fun registerSupabaseUpGauge(registry: PrometheusMeterRegistry, readiness: () -> String = ::checkSupabaseReadiness) {
+internal fun registerSupabaseUpGauge(registry: PrometheusMeterRegistry, readiness: () -> String = ::cachedSupabaseReadiness) {
     io.micrometer.core.instrument.Gauge.builder(UPSTREAM_SUPABASE_UP_METRIC) { if (readiness() == "UP") 1.0 else 0.0 }
         .description("1 si la ultima sonda a Supabase respondio, 0 si no")
         .register(registry)
@@ -147,7 +159,8 @@ internal fun Route.prometheusMetricsRoute(
             }
         }
         call.respondText(
-            text = registry.scrape(),
+            // PS/B2: serializar el registro es CPU (y crece con las series): fuera del hilo de Netty.
+            text = withUpstreamIo { registry.scrape() },
             contentType = ContentType.parse("text/plain; version=0.0.4; charset=utf-8"),
         )
     }

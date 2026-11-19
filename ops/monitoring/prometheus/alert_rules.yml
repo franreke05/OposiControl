@@ -1,5 +1,7 @@
 # Alertas del stack de produccion. SOLO metricas que existen hoy en el codigo:
 #   - ktor_http_server_requests_seconds_{count,sum,bucket}  (MicrometerMetrics, PrometheusMetrics.kt; etiquetas status, route, method)
+#     PS/B2: tramos FIJOS le=0.05,0.1,0.25,0.5,1,2.5,5,10,+Inf (HTTP_LATENCY_SLO_SECONDS). Los umbrales p95 > 1 s y p99 > 5 s
+#     coinciden con un borde; si se cambia un umbral, anadir su borde alli (si no, histogram_quantile interpola a ciegas).
 #   - jvm_memory_used_bytes / jvm_memory_max_bytes, jvm_gc_pause_seconds_*, jvm_threads_live_threads (binders JVM de Micrometer)
 #   - up (Prometheus)
 #   - upstream_supabase_up (gauge de la sonda de readiness, PrometheusMetrics.kt) y upstream_response_wire_bytes_total

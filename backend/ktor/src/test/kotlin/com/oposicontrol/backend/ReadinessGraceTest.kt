@@ -69,4 +69,29 @@ class ReadinessGraceTest {
     fun theProbeWithTheOldContractStillMapsATimeoutToDown() {
         assertEquals("UNKNOWN", checkSupabaseReachable(url = null, apiKey = "k"))
     }
+
+    /** PS/B2: lo que lee `upstream_supabase_up` nunca sondea en el hilo que pregunta. */
+    @Test
+    fun theCachedAnswerNeverProbesInlineAndAsksForOneBackgroundRefreshWhenStale() {
+        val launched = mutableListOf<Runnable>()
+        val cached = ReadinessGrace(probe = { probes++; next }, graceMillis = 90_000, cacheMillis = 30_000, nowMillis = { now })
+
+        // Sin sonda previa: UNKNOWN, cero sondas en linea y UNA sola sonda pedida aunque se pregunte muchas veces.
+        repeat(5) { assertEquals("UNKNOWN", cached.cachedAnswer { launched += it }) }
+        assertEquals(0, probes)
+        assertEquals(1, launched.size)
+
+        launched.single().run()
+        assertEquals(1, probes)
+        assertEquals("UP", cached.cachedAnswer { launched += it })
+        assertEquals(1, launched.size, "dentro de la ventana no se pide otra sonda")
+
+        now = 30_000
+        next = "DOWN"
+        assertEquals("UP", cached.cachedAnswer { launched += it }, "caducada: se publica la anterior mientras se refresca")
+        assertEquals(2, launched.size)
+        assertEquals(1, probes)
+        launched.last().run()
+        assertEquals("DOWN", cached.cachedAnswer { launched += it })
+    }
 }
