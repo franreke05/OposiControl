@@ -52,3 +52,31 @@ Rama local `si/integracion-1-4` (worktree `OposiControl-SI14`) desde `origin/dev
      control las tienen que ver los bot).
 6. **Base de datos**: sin migraciones obligatorias para esta integración.
 7. `CONTRACT_FREEZE.md` (repo OposiBot): registrar FA59 (PENDING_OWNER), como dice el acta de PS.
+
+## Higiene del gate y del baseline (commit aparte, auditada por Control)
+
+En MAIN las 14 tablas heredadas (`beneficios_plan`, `capacidades_especialidad`, `suscripciones`, `comunidades_autonomas`, `especialidades`,
+`etiquetas`, `etiquetas_pregunta`, `examenes`, `lotes_importacion_preguntas`, `opciones_pregunta`, `preguntas`, `preguntas_examen`,
+`recursos_pregunta`, `soluciones_pregunta`) ya solo tienen SELECT para anon/authenticated (20261023100000 y 20261023100600, aplicadas a mano;
+no son pendientes por DEBT-156b). `supabase/baseline/main_shape_subset.sql` (captura 2026-10-14) es anterior y aún concede
+DELETE/INSERT/UPDATE a authenticated (~2864-2927); los `extra*` crean las tres de planes con los privilegios por defecto (ALL).
+
+- Nueva pendiente `20261119100000_v1_client_write_revoke_baseline` (idempotente, una transacción): solo
+  `REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON <14 tablas> FROM anon, authenticated`. En MAIN es un NO-OP. VERIFY: ningún privilegio de escritura
+  (también por columnas) de anon/authenticated en las 14.
+- Registrada como las demás: `supabase/V1_MIGRATIONS.txt`, `supabase/baseline/PENDING_MIGRATIONS.txt`, `docs/engineering/DEPLOYMENT.md` y
+  manifiesto `ops/deploy/v1/main-migrations-2026-11-si14.manifest` (blob `git hash-object` 12, predecesora `20261115100200`, clase `apply`).
+- `scripts/db-assert-no-client-writes.sql`: fuera la tabla `known_debt`; **0 excepciones**.
+- `supabase/baseline/assertions.sql`: caso nuevo: `SET ROLE authenticated; INSERT INTO examenes` → **42501 `permission denied for table examenes`**
+  (por privilegio, no por RLS); la misma escritura como `service_role` → OK.
+- `scripts/db-pg17-gate.test.sh`: escenario (k): la pendiente deja de revocar `examenes` → falla su VERIFY con contador 3.
+- **ROLLBACK: no recomendado**, porque reabriría el agujero (escritura directa de clientes con la clave pública). El bloque ROLLBACK existe solo
+  para que el gate compruebe la vuelta a F0 en su contenedor desechable; NUNCA ejecutarlo en MAIN.
+- Despliegue: opcional y sin orden respecto a la imagen (NO-OP en MAIN). Si se registra en MAIN, con el script de siempre y el manifiesto `si14`.
+
+Pruebas de este commit (árbol final):
+- `scripts/db-pg17-gate.sh`: **db-pg17-gate OK** (60 pendientes, VERIFY = 0, `assertions.sql` con el caso 42501/service_role,
+  `db-assert-no-client-writes.sql` sin excepciones, rollback inverso == bootstrap).
+- `scripts/db-pg17-gate.test.sh`: **OK (23 escenarios)**, con el nuevo (k).
+- `:backend:dbtest:test` (mutex Gradle): **BUILD SUCCESSFUL, 450 pruebas, 0 fallos**.
+- `scripts/verify-migrations-manifest.sh`: OK (V1 = 56). `verify-migrations-manifest.test.sh`: **OK (47 escenarios)**. `scripts/verify-ops-config.sh`: OK.

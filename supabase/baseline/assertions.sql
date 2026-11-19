@@ -4882,3 +4882,30 @@ begin
   raise notice 'OK HF1 servicios as service_role';
 end $hf1v$;
 rollback;
+
+-- SI-1.4 (20261119100000_v1_client_write_revoke_baseline): un cliente NO escribe directo en el contenido; service_role si.
+begin;
+insert into public.especialidades (id, codigo, nombre, slug, activa) values ('e1000000-0000-0000-0000-0000000000f1','SIW','SIW','siw',true);
+insert into public.comunidades_autonomas (id, codigo, nombre, slug) values ('c1000000-0000-0000-0000-0000000000f1','SIW','SIW','siw');
+set local role authenticated;
+do $siw$ declare v_state text; v_msg text; begin
+  begin
+    insert into public.examenes (id, codigo_examen, especialidad_id, comunidad_id, titulo, tipo_examen, tipo_acceso)
+    values ('e4000000-0000-0000-0000-0000000000f1','SIW-AUTH','e1000000-0000-0000-0000-0000000000f1','c1000000-0000-0000-0000-0000000000f1','x','rafaga','gratuito');
+  exception when others then get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text;
+  end;
+  -- 42501 por PRIVILEGIO (no por RLS, que tambien da 42501 con otro mensaje): el grant ya no existe.
+  assert v_state = '42501' and v_msg = 'permission denied for table examenes',
+    'authenticated INSERT examenes must be 42501 permission denied, got ' || coalesce(v_state, 'no error') || ' ' || coalesce(v_msg, '');
+end $siw$;
+reset role;
+set local role service_role;
+insert into public.examenes (id, codigo_examen, especialidad_id, comunidad_id, titulo, tipo_examen, tipo_acceso)
+values ('e4000000-0000-0000-0000-0000000000f2','SIW-SR','e1000000-0000-0000-0000-0000000000f1','c1000000-0000-0000-0000-0000000000f1','x','rafaga','gratuito');
+reset role;
+do $siw$ begin
+  assert (select count(*) from public.examenes where id in ('e4000000-0000-0000-0000-0000000000f1','e4000000-0000-0000-0000-0000000000f2')) = 1,
+    'only the service_role exam must exist';
+  raise notice 'OK SI-1.4 authenticated INSERT examenes = 42501, service_role INSERT = OK';
+end $siw$;
+rollback;

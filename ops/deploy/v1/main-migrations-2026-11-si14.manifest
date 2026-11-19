@@ -1,0 +1,7 @@
+# SI-1.4 (si/integracion-1-4, 2026-11-19): higiene de grants de cliente del baseline. En MAIN es un NO-OP (20261023100000 y 20261023100600,
+# aplicadas a mano con GO, ya dejaron estas 14 tablas en solo SELECT para anon/authenticated); se registra para que baseline + pendientes reproduzca MAIN.
+# Acta: docs/ledger/2026/11/2026-11-19-si-integracion-1-4.md. Uso con el script de siempre:
+#   MANIFEST=ops/deploy/v1/main-migrations-2026-11-si14.manifest bash ops/deploy/v1/apply-main-migration.sh supabase/migrations/20261119100000_v1_client_write_revoke_baseline.sql
+# version  blob(git hash-object, 12)  predecesora(debe estar en supabase_migrations antes de aplicar)  clase
+# ROLLBACK: no recomendado (reabriria la escritura directa de clientes). Si cambia el blob, se rehace este manifiesto.
+20261119100000 cd0e196324e3 20261115100200 apply
