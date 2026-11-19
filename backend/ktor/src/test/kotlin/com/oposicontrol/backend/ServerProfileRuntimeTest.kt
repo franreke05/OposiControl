@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -27,16 +28,27 @@ import kotlin.test.assertTrue
  */
 class ServerProfileRuntimeTest {
 
-    // ------------------------------------------------------------------ CAND-03: trabajos periodicos del Bot por perfil
+    // ------------------------------------------------------------------ PS/B7 (sustituye a CAND-03): trabajos periodicos
 
     @Test
-    fun botJobsRunOnlyWhereTheBotRoutesAreMounted() {
+    fun periodicJobsRunOnlyOnControlByDefaultAndTheEnvFlagWins() {
+        val none: (String) -> String? = { null }
         assertEquals(
-            setOf(ServerProfile.BOT, ServerProfile.COMBINED),
-            ServerProfile.entries.filter { it.runsBotJobs }.toSet(),
-            "the daily challenge job must not start in consumer or control",
+            setOf(ServerProfile.CONTROL, ServerProfile.COMBINED),
+            ServerProfile.entries.filter { DailyChallengeJob.runsOn(it, none) }.toSet(),
+            "el reto diario y los jobs de mantenimiento no arrancan en bot ni en consumer",
         )
-        for (profile in ServerProfile.entries) assertEquals(profile.mountsBot, profile.runsBotJobs, "$profile")
+        val on: (String) -> String? = { if (it == "CHALLENGE_JOB_ENABLED") " TRUE " else null }
+        val off: (String) -> String? = { if (it == "CHALLENGE_JOB_ENABLED") "false" else null }
+        assertTrue(DailyChallengeJob.runsOn(ServerProfile.BOT, on))
+        assertFalse(DailyChallengeJob.runsOn(ServerProfile.CONTROL, off))
+    }
+
+    @Test
+    fun periodicJobsHaveTheirOwnUpstreamTimeoutOfAtLeast35Seconds() {
+        assertEquals(40_000L, DailyChallengeJob.requestTimeoutFrom { null }.toMillis())
+        assertEquals(60_000L, DailyChallengeJob.requestTimeoutFrom { if (it == "CHALLENGE_JOB_UPSTREAM_TIMEOUT_MS") "60000" else null }.toMillis())
+        assertEquals(35_000L, DailyChallengeJob.requestTimeoutFrom { if (it == "CHALLENGE_JOB_UPSTREAM_TIMEOUT_MS") "10000" else null }.toMillis())
     }
 
     // ------------------------------------------------------------------ /health/live y /health/ready por perfil

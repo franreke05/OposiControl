@@ -554,47 +554,42 @@ class AdminAnalyticsGateway internal constructor(
      * no existía ninguna costura para preguntar "¿y si Supabase falla?"; sin
      * ella, la regla de honestidad sólo estaría escrita en un comentario.
      */
-    private val client: HttpClient = newUpstreamHttpClient(),
+    private val client: HttpClient = sharedUpstreamHttpClient,
 ) {
 
     // -- Producto ------------------------------------------------------
 
-    fun producto(): AdminAnalyticsProductoDto {
+    /**
+     * PS/B1: los 8 conteos son independientes, así que se lanzan a la vez en el pool IO
+     * ([withUpstreamIoParallel]) en lugar de encadenarse (8 × ~200 ms → el más lento).
+     * Siguen siendo `count=exact`: el panel enseña estos totales como cifras, no como
+     * aproximaciones, y `count=estimated` (estadísticas del planificador) puede desviarse
+     * mucho en tablas pequeñas o recién cargadas. El orden de las lecturas en
+     * [AnalyticsAvailability] no cambia: cada resultado se espera en el mismo orden que antes.
+     */
+    suspend fun producto(): AdminAnalyticsProductoDto = withUpstreamIoParallel {
         val availability = AnalyticsAvailability()
         val since30d = isoInstantDaysAgo(30)
+        fun count(table: String, column: String, filter: String = "") =
+            asyncUpstreamIo { countOrNull(table, column, filter) }
 
-        val totalUsers = availability.reading(
-            AnalyticsMetricKey.TOTAL_USERS,
-            countOrNull("perfiles_usuario", "usuario_id"),
-        )
-        val guestUsers = availability.reading(
-            AnalyticsMetricKey.GUEST_USERS,
-            countOrNull("perfiles_usuario", "usuario_id", "es_invitado=eq.true"),
-        )
-        val onboardedUsers = availability.reading(
-            AnalyticsMetricKey.ONBOARDED_USERS,
-            countOrNull("perfiles_usuario", "usuario_id", "onboarding_completado=eq.true"),
-        )
-        val totalAppEvents = availability.reading(
-            AnalyticsMetricKey.TOTAL_APP_EVENTS,
-            countOrNull("eventos_app", "id"),
-        )
-        val appEventsLast30d = availability.reading(
-            AnalyticsMetricKey.APP_EVENTS_LAST_30D,
-            countOrNull("eventos_app", "id", "creado_en=gte.$since30d"),
-        )
-        val totalSessions = availability.reading(
-            AnalyticsMetricKey.TOTAL_STUDY_SESSIONS,
-            countOrNull("sesiones_estudio", "id"),
-        )
-        val sessionsLast30d = availability.reading(
-            AnalyticsMetricKey.STUDY_SESSIONS_LAST_30D,
-            countOrNull("sesiones_estudio", "id", "iniciada_en=gte.$since30d"),
-        )
-        val finishedSessions = availability.reading(
-            AnalyticsMetricKey.FINISHED_STUDY_SESSIONS,
-            countOrNull("sesiones_estudio", "id", "finalizada_en=not.is.null"),
-        )
+        val totalUsersQ = count("perfiles_usuario", "usuario_id")
+        val guestUsersQ = count("perfiles_usuario", "usuario_id", "es_invitado=eq.true")
+        val onboardedUsersQ = count("perfiles_usuario", "usuario_id", "onboarding_completado=eq.true")
+        val totalAppEventsQ = count("eventos_app", "id")
+        val appEventsLast30dQ = count("eventos_app", "id", "creado_en=gte.$since30d")
+        val totalSessionsQ = count("sesiones_estudio", "id")
+        val sessionsLast30dQ = count("sesiones_estudio", "id", "iniciada_en=gte.$since30d")
+        val finishedSessionsQ = count("sesiones_estudio", "id", "finalizada_en=not.is.null")
+
+        val totalUsers = availability.reading(AnalyticsMetricKey.TOTAL_USERS, totalUsersQ.await())
+        val guestUsers = availability.reading(AnalyticsMetricKey.GUEST_USERS, guestUsersQ.await())
+        val onboardedUsers = availability.reading(AnalyticsMetricKey.ONBOARDED_USERS, onboardedUsersQ.await())
+        val totalAppEvents = availability.reading(AnalyticsMetricKey.TOTAL_APP_EVENTS, totalAppEventsQ.await())
+        val appEventsLast30d = availability.reading(AnalyticsMetricKey.APP_EVENTS_LAST_30D, appEventsLast30dQ.await())
+        val totalSessions = availability.reading(AnalyticsMetricKey.TOTAL_STUDY_SESSIONS, totalSessionsQ.await())
+        val sessionsLast30d = availability.reading(AnalyticsMetricKey.STUDY_SESSIONS_LAST_30D, sessionsLast30dQ.await())
+        val finishedSessions = availability.reading(AnalyticsMetricKey.FINISHED_STUDY_SESSIONS, finishedSessionsQ.await())
 
         // Derivadas: sólo son fiables si todas sus fuentes lo son.
         val abandonedSessions = availability.reading(
@@ -629,7 +624,7 @@ class AdminAnalyticsGateway internal constructor(
             "Necesita AVG(duracion_segundos) sobre sesiones_estudio; PostgREST no expone AVG.",
         )
 
-        return AdminAnalyticsProductoDto(
+        AdminAnalyticsProductoDto(
             totalUsers = totalUsers,
             guestUsers = guestUsers,
             onboardedUsers = onboardedUsers,
@@ -1339,11 +1334,13 @@ private fun AnalyticsPreguntaDificultadRow.toDto(): AnalyticsHardQuestionDto = A
  */
 fun Route.adminAnalyticsRoutes(gateway: AdminAnalyticsGateway) {
     route("/api/v1/admin/analytics") {
+        // PS/B1: `producto` reparte sus conteos en el pool IO por dentro; el resto son
+        // bloqueantes (`client.send`) y no pueden ocupar un hilo de Netty.
         get("/producto") { call.respond(gateway.producto()) }
-        get("/estudio") { call.respond(gateway.estudio()) }
-        get("/retencion") { call.respond(gateway.retencion()) }
-        get("/comunidad") { call.respond(gateway.comunidad()) }
-        get("/economia") { call.respond(gateway.economia()) }
-        get("/marketing") { call.respond(gateway.marketing()) }
+        get("/estudio") { call.respond(withUpstreamIo { gateway.estudio() }) }
+        get("/retencion") { call.respond(withUpstreamIo { gateway.retencion() }) }
+        get("/comunidad") { call.respond(withUpstreamIo { gateway.comunidad() }) }
+        get("/economia") { call.respond(withUpstreamIo { gateway.economia() }) }
+        get("/marketing") { call.respond(withUpstreamIo { gateway.marketing() }) }
     }
 }

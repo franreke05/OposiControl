@@ -120,6 +120,8 @@ services:
       # Revision OposiControl 2026-10-22: 10 s a Supabase en el perfil bot (control sigue en 20 s por los imports). Con 20 s una
       # escritura solo cabia en los primeros 4 s de la peticion (BOT_EDGE_TIMEOUT_MS 25 s - 1 s); con 10 s, en los primeros 14 s.
       UPSTREAM_REQUEST_TIMEOUT_MS: ${BOT_UPSTREAM_REQUEST_TIMEOUT_MS:-10000}
+      # PS/B7: los trabajos periodicos (reto diario y mantenimiento) corren SOLO en ktor-control.
+      CHALLENGE_JOB_ENABLED: "false"
       # JAVA_TOOL_OPTIONS REEMPLAZA al ENV de la imagen: se repite java.awt.headless. Heap al 60 % del limite de memoria
       # del contenedor (mem_limit): el 40 % restante cubre metaspace, pilas de hilos, buffers Netty y TLS. Sin ffmpeg en la
       # ruta bot (no recibe multipart). ExitOnOutOfMemoryError: un OOM reinicia el contenedor limpio en vez de dejar una
@@ -130,7 +132,10 @@ services:
       # cuesta unos MB de estructuras sobre un heap de ~450 MB (hay margen: pico medido 213 MB). Parallel con 1 cpu es Serial.
       # -Xlog:gc,gc+cpu a stdout (Docker lo rota: x-logging 5 x 20 MB): una linea por recoleccion con pausa y
       # user/sys/real; real >> user+sys delata estrangulamiento de CPU y no del GC. Mismas opciones en control.
-      JAVA_TOOL_OPTIONS: ${BOT_JAVA_TOOL_OPTIONS:--Djava.awt.headless=true -XX:MaxRAMPercentage=60 -XX:InitialRAMPercentage=30 -XX:+ExitOnOutOfMemoryError -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Xlog:gc,gc+cpu:stdout:time,uptime,level,tags}
+      # PS/B4: -Djdk.httpclient.keepalive.timeout=300 mantiene 5 min las conexiones ociosas del HttpClient compartido hacia
+      # Supabase (sharedUpstreamHttpClient): menos handshakes TLS tras una pausa de trafico. Es SOLO entorno (no esta en el
+      # Dockerfile ni en el codigo): si compose.env define BOT_/CONTROL_JAVA_TOOL_OPTIONS, hay que anadirlo alli a mano.
+      JAVA_TOOL_OPTIONS: ${BOT_JAVA_TOOL_OPTIONS:--Djava.awt.headless=true -XX:MaxRAMPercentage=60 -XX:InitialRAMPercentage=30 -XX:+ExitOnOutOfMemoryError -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Djdk.httpclient.keepalive.timeout=300 -Xlog:gc,gc+cpu:stdout:time,uptime,level,tags}
     cpus: ${BOT_CPUS:-1.0}
     mem_limit: ${BOT_MEM_LIMIT:-768m}
 
@@ -143,7 +148,9 @@ services:
       # Revision OposiControl 2026-10-22: 10 s a Supabase en el perfil bot (control sigue en 20 s por los imports). Con 20 s una
       # escritura solo cabia en los primeros 4 s de la peticion (BOT_EDGE_TIMEOUT_MS 25 s - 1 s); con 10 s, en los primeros 14 s.
       UPSTREAM_REQUEST_TIMEOUT_MS: ${BOT_UPSTREAM_REQUEST_TIMEOUT_MS:-10000}
-      JAVA_TOOL_OPTIONS: ${BOT_JAVA_TOOL_OPTIONS:--Djava.awt.headless=true -XX:MaxRAMPercentage=60 -XX:InitialRAMPercentage=30 -XX:+ExitOnOutOfMemoryError -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Xlog:gc,gc+cpu:stdout:time,uptime,level,tags}
+      # PS/B7: los trabajos periodicos (reto diario y mantenimiento) corren SOLO en ktor-control.
+      CHALLENGE_JOB_ENABLED: "false"
+      JAVA_TOOL_OPTIONS: ${BOT_JAVA_TOOL_OPTIONS:--Djava.awt.headless=true -XX:MaxRAMPercentage=60 -XX:InitialRAMPercentage=30 -XX:+ExitOnOutOfMemoryError -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Djdk.httpclient.keepalive.timeout=300 -Xlog:gc,gc+cpu:stdout:time,uptime,level,tags}
     cpus: ${BOT_CPUS:-1.0}
     mem_limit: ${BOT_MEM_LIMIT:-768m}
 
@@ -156,10 +163,14 @@ services:
     env_file: *env-control
     environment:
       SERVER_PROFILE: control
+      # PS/B7: los trabajos periodicos corren aqui (no en los bot) con su propio timeout a Supabase (>= 35 s; las RPC de
+      # mantenimiento pueden durar ~30 s). CHALLENGE_JOB_SECONDS (intervalo) se lee de backend.control.env; vacia = 900.
+      CHALLENGE_JOB_ENABLED: "true"
+      CHALLENGE_JOB_UPSTREAM_TIMEOUT_MS: ${CONTROL_CHALLENGE_JOB_UPSTREAM_TIMEOUT_MS:-40000}
       # ffmpeg es un SUBPROCESO de este contenedor (compresion de video/audio de recursos de pregunta, hasta 120 s) y su
       # memoria vive FUERA del heap; una imagen de 50 MP se decodifica en heap (~200 MB). Por eso el heap es solo el 45 %
       # del limite: 0.45 * 2g = ~920 MB de heap y ~1.1 GB para ffmpeg, metaspace e hilos.
-      JAVA_TOOL_OPTIONS: ${CONTROL_JAVA_TOOL_OPTIONS:--Djava.awt.headless=true -XX:MaxRAMPercentage=45 -XX:InitialRAMPercentage=25 -XX:+ExitOnOutOfMemoryError -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Xlog:gc,gc+cpu:stdout:time,uptime,level,tags}
+      JAVA_TOOL_OPTIONS: ${CONTROL_JAVA_TOOL_OPTIONS:--Djava.awt.headless=true -XX:MaxRAMPercentage=45 -XX:InitialRAMPercentage=25 -XX:+ExitOnOutOfMemoryError -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -Djdk.httpclient.keepalive.timeout=300 -Xlog:gc,gc+cpu:stdout:time,uptime,level,tags}
       # El estado del sistema (estado-sistema) consulta Prometheus; el defecto del codigo es otro nombre de contenedor.
       PROMETHEUS_URL: http://prometheus:9090
     cpus: ${CONTROL_CPUS:-1.5}

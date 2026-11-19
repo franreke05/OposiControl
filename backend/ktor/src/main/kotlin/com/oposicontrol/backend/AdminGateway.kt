@@ -27,15 +27,15 @@ import java.time.Instant
 /** [moderation]: el gateway canonico cuyo servicio de moderacion usa el adaptador EP-144 (RC-01). */
 fun Route.adminRoutes(gateway: SupabaseAdminGateway, moderation: AdminV1Gateway) {
     route("/admin") {
-        get("/users") { call.respond(gateway.listUsers()) }
-        get("/users/{userId}") { call.respond(gateway.getUser(call.requiredPath("userId"))) }
+        get("/users") { call.respond(withUpstreamIo { gateway.listUsers() }) }
+        get("/users/{userId}") { val userId = call.requiredPath("userId"); call.respond(withUpstreamIo { gateway.getUser(userId) }) }
         // RC-10 (MASTERF1-API-002): escritores legacy sin llamador vivo, retirados con 410 (mismo patron que EP-150 y la
         // cartera legacy): el cuerpo NO se lee y no hay I/O upstream antes del rechazo. Contados por `legacyRoute`.
         post("/users") { rejectLegacyAdminWriter() }.legacyRoute(LegacyEndpoints.EP_152)
         post("/users/{userId}") { rejectLegacyAdminWriter() }.legacyRoute(LegacyEndpoints.EP_153)
         put("/users/{userId}") { rejectLegacyAdminWriter() }.legacyRoute(LegacyEndpoints.EP_224)
         delete("/users/{userId}") { rejectLegacyAdminWriter() }.legacyRoute(LegacyEndpoints.EP_001)
-        get("/roles") { call.respond(gateway.listRoles()) }
+        get("/roles") { call.respond(withUpstreamIo { gateway.listRoles() }) }
         post("/roles") { rejectLegacyAdminWriter() }.legacyRoute(LegacyEndpoints.EP_147)
         post("/roles/{roleId}") { rejectLegacyAdminWriter() }.legacyRoute(LegacyEndpoints.EP_148)
         put("/roles/{roleId}") { rejectLegacyAdminWriter() }.legacyRoute(LegacyEndpoints.EP_222)
@@ -44,20 +44,21 @@ fun Route.adminRoutes(gateway: SupabaseAdminGateway, moderation: AdminV1Gateway)
         // `/settings` respondia el eco sin persistir nada; `/audit` dejaba fabricar filas de auditoria a mano.
         retiredLegacyWriter(HttpMethod.Post, "/settings", LegacyEndpoints.retiredWriter("POST", "/admin/settings"))
         retiredLegacyWriter(HttpMethod.Put, "/settings", LegacyEndpoints.retiredWriter("PUT", "/admin/settings"))
-        get("/audit") { call.respond(gateway.listAudit()) }
+        get("/audit") { call.respond(withUpstreamIo { gateway.listAudit() }) }
         retiredLegacyWriter(HttpMethod.Post, "/audit", LegacyEndpoints.retiredWriter("POST", "/admin/audit"))
-        get("/news-types") { call.respond(gateway.listNewsTypes()) }.legacyRoute(LegacyEndpoints.EP_025)
+        get("/news-types") { call.respond(withUpstreamIo { gateway.listNewsTypes() }) }.legacyRoute(LegacyEndpoints.EP_025)
         // EP-145: el panel escribe ya por `PUT /api/v1/admin/tipos-noticia/{codigo}` (D4-11). Sigue en SLICE_0 con su sucesora.
         post("/news-types") { rejectLegacyAdminWriter(NEWS_TYPE_WRITER_RETIRED) }.legacyRoute(LegacyEndpoints.EP_145)
         retiredLegacyWriter(HttpMethod.Post, "/news-types/{newsTypeId}", LegacyEndpoints.retiredWriter("POST", "/admin/news-types/{newsTypeId}"))
         retiredLegacyWriter(HttpMethod.Put, "/news-types/{newsTypeId}", LegacyEndpoints.retiredWriter("PUT", "/admin/news-types/{newsTypeId}"))
-        get("/exam-access") { call.respond(gateway.listExamAccess()) }
+        get("/exam-access") { call.respond(withUpstreamIo { gateway.listExamAccess() }) }
         retiredLegacyWriter(HttpMethod.Post, "/exam-access", LegacyEndpoints.retiredWriter("POST", "/admin/exam-access"))
         retiredLegacyWriter(HttpMethod.Post, "/exam-access/{accessId}", LegacyEndpoints.retiredWriter("POST", "/admin/exam-access/{accessId}"))
         retiredLegacyWriter(HttpMethod.Put, "/exam-access/{accessId}", LegacyEndpoints.retiredWriter("PUT", "/admin/exam-access/{accessId}"))
-        get("/ticket-wallets") { call.respond(gateway.listTicketWallets()) }
+        get("/ticket-wallets") { call.respond(withUpstreamIo { gateway.listTicketWallets() }) }
         get("/ticket-wallets/{userId}/transactions") {
-            call.respond(gateway.listTicketTransactions(call.requiredPath("userId")))
+            val userId = call.requiredPath("userId")
+            call.respond(withUpstreamIo { gateway.listTicketTransactions(userId) })
         }
         post("/ticket-wallets/{userId}/transactions") {
             // El cuerpo NO se lee: la ruta está deshabilitada y `call.receive()` se
@@ -66,16 +67,17 @@ fun Route.adminRoutes(gateway: SupabaseAdminGateway, moderation: AdminV1Gateway)
             // BadRequestException con un 500 en lugar del 410 previsto.
             gateway.rejectLegacyTicketAdjustment(call.requiredPath("userId"))
         }
-        get("/support/conversations") { call.respond(gateway.listSupportConversations()) }
+        get("/support/conversations") { call.respond(withUpstreamIo { gateway.listSupportConversations() }) }
         get("/support/conversations/{conversationId}/messages") {
-            call.respond(gateway.listSupportMessages(call.requiredPath("conversationId")))
+            val conversationId = call.requiredPath("conversationId")
+            call.respond(withUpstreamIo { gateway.listSupportMessages(conversationId) })
         }
         post("/support/conversations/{conversationId}/messages") {
             // MASTER7-API-006: ruta retirada. El cuerpo NO se lee (mismo motivo que la cartera legacy: un JSON mal
             // formado debe recibir el 410, no un 400/500) y no hay I/O upstream antes del rechazo.
             gateway.rejectLegacySupportReply(call.requiredPath("conversationId"))
         }
-        get("/moderation/actions") { call.respond(gateway.listModerationActions()) }
+        get("/moderation/actions") { call.respond(withUpstreamIo { gateway.listModerationActions() }) }
         post("/moderation/actions") {
             // RC-01: EP-144 es un ADAPTADOR fino sobre el MISMO servicio canonico que `POST /api/v1/admin/moderacion/actions`
             // ([AdminV1Gateway.applyModerationAction]): objetivo = uuid, actor = `sub` del JWT (403 al token estatico antes de
@@ -98,7 +100,7 @@ fun Route.adminRoutes(gateway: SupabaseAdminGateway, moderation: AdminV1Gateway)
         }.legacyRoute(LegacyEndpoints.EP_144)
     }
     get("/dashboard/metrics") {
-        call.respond(gateway.dashboardMetrics())
+        call.respond(withUpstreamIo { gateway.dashboardMetrics() })
     }
 }
 
@@ -136,7 +138,7 @@ class SupabaseAdminGateway internal constructor(
     private val supabaseUrl: String,
     private val serviceRoleKey: String,
     private val json: Json,
-    private val client: HttpClient = newUpstreamHttpClient(),
+    private val client: HttpClient = sharedUpstreamHttpClient,
 ) {
     fun listUsers(): List<AdminUserDto> = emptyListOnMissingLegacySchema("listUsers") {
         val rolesByUser = roleAssignments()

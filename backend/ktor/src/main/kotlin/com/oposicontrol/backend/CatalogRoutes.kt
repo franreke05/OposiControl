@@ -66,8 +66,8 @@ internal fun Route.catalogRoutes(runtime: CatalogRuntime?) {
             val identity = rt.resolver.activeIdentity(call, rt.limit)
             val query = parseExamListQuery(call.request.queryParameters)
             val page = rt.catalog.listExams(identity.userId, query)
-            call.cache("private, max-age=60")
-            call.respond(page)
+            // PS/B8 (FA59): ETag de contenido + 304; mismo Cache-Control que antes.
+            call.respondWithContentEtag(page, PRIVATE_MAX_AGE_60)
         }
         get("/examenes/{examId}") {
             val rt = runtime.orMisconfigured()

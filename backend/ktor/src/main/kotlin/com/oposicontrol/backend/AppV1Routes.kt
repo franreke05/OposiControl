@@ -76,6 +76,9 @@ internal val FEEDBACK_TYPES: Set<String> =
 /** MASTER6-API-006: tope de `descripcion` del feedback de pregunta, en puntos de codigo (el valor que fijo la auditoria). */
 internal const val FEEDBACK_DESCRIPTION_MAX = 2_000
 
+/** PS/B8: columnas de `examenes` que lee la lista de la app (`toExamenDto` + `comunidadCodigos`); comprobadas en MAIN. */
+private const val APP_EXAMEN_LIST_COLUMNS = "id,titulo,descripcion,tipo_examen,tipo_acceso,total_preguntas,anio,comunidad_id"
+
 /** MASTER-SEC-007: limites de `POST /api/v1/app/eventos`. */
 internal const val EVENT_TEXT_MAX = 100
 internal const val EVENT_IDEMPOTENCY_KEY_MAX = 200
@@ -857,7 +860,8 @@ class AppV1Gateway private constructor(
     }
 
     fun listExamenes(): List<AppExamenDto> {
-        val rows = get("/rest/v1/examenes?select=*&activo=eq.true${publishedByNow()}&order=anio.desc.nullslast,titulo.asc")
+        // PS/B8: solo las columnas de [toExamenDto] y [comunidadCodigos] (antes `select=*`, ~25 columnas por examen).
+        val rows = get("/rest/v1/examenes?select=$APP_EXAMEN_LIST_COLUMNS&activo=eq.true${publishedByNow()}&order=anio.desc.nullslast,titulo.asc")
         val codigos = rows.comunidadCodigos()
         return rows.map { it.toExamenDto(codigos) }
     }
@@ -1288,7 +1292,8 @@ class AppV1Gateway private constructor(
     }
 
     private fun perfil(usuarioId: String): AppPerfilDto? =
-        get("/rest/v1/perfiles_usuario?select=*&usuario_id=eq.$usuarioId&limit=1").firstOrNull()?.let {
+        // PS/B8: solo lo que se publica en [AppPerfilDto].
+        get("/rest/v1/perfiles_usuario?select=nombre_mostrar,username,es_invitado,onboarding_completado&usuario_id=eq.$usuarioId&limit=1").firstOrNull()?.let {
             AppPerfilDto(
                 usuarioId = usuarioId,
                 nombreMostrar = it.str("nombre_mostrar"),

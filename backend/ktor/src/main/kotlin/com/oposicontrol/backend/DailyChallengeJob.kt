@@ -30,4 +30,26 @@ internal object DailyChallengeJob {
     }
 
     fun intervalFrom(environment: (String) -> String? = System::getenv): Long = environment("CHALLENGE_JOB_SECONDS")?.trim()?.toLongOrNull() ?: 900L
+
+    /**
+     * PS/B7: DONDE corre el bucle. Por defecto SOLO en `control` (y en `combined`, desarrollo): antes corria en las dos
+     * replicas bot con su timeout de 10 s, que cortaba RPC de mantenimiento que pueden durar ~30 s, y competia con el
+     * trafico de la app. `CHALLENGE_JOB_ENABLED=true|false` lo fuerza en cualquier perfil (compose lo fija explicito:
+     * bots `false`, control `true`); `consumer` nunca lo arranca por defecto.
+     */
+    fun runsOn(profile: ServerProfile, environment: (String) -> String? = System::getenv): Boolean =
+        when (environment("CHALLENGE_JOB_ENABLED")?.trim()?.lowercase()) {
+            "true" -> true
+            "false" -> false
+            else -> profile == ServerProfile.CONTROL || profile == ServerProfile.COMBINED
+        }
+
+    /** PS/B7: timeout propio de cada RPC del bucle (`CHALLENGE_JOB_UPSTREAM_TIMEOUT_MS`, por defecto 40 s; nunca menos de 35 s). */
+    fun requestTimeoutFrom(environment: (String) -> String? = System::getenv): java.time.Duration =
+        java.time.Duration.ofMillis(
+            (environment("CHALLENGE_JOB_UPSTREAM_TIMEOUT_MS")?.trim()?.toLongOrNull() ?: DEFAULT_JOB_TIMEOUT_MS).coerceAtLeast(MIN_JOB_TIMEOUT_MS),
+        )
+
+    const val DEFAULT_JOB_TIMEOUT_MS = 40_000L
+    const val MIN_JOB_TIMEOUT_MS = 35_000L
 }

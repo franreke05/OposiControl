@@ -192,7 +192,7 @@ class AttemptRoutesTest {
             V1StubHttpClient({ upstream.sent += it }, upstream::respond),
         )
         val clock = { now }
-        val catalog = CatalogService(CatalogGateway(TransportCatalogUpstream(transport), json), clock)
+        val catalog = CatalogService(CatalogGateway(TransportCatalogUpstream(transport), json), clock, sharedReadCacheTtlMs = 0) // PS/B5: el test cambia capacidades a mitad
         val runtime = AttemptRuntime(
             resolver = resolver,
             attempts = AttemptService(AttemptGateway(TransportAttemptUpstream(transport), json), catalog, clock),
@@ -1793,10 +1793,19 @@ class AttemptRoutesTest {
         upstream.resourceLookup = { """[{"revisiones_pregunta":{"recursos":[${resourceJson(resImage, "pdf", "pdf", "application/pdf")}]}}]""" }
         assertEquals("RESOURCE_NOT_FOUND", code(client.call(HttpMethod.Get, "$base/recursos/$resImage").bodyAsText()), "PDF fuera de V1")
         assertEquals(signs, upstream.urls.count { "/storage/v1/" in it }, "ningun rechazo firma nada")
-        // Storage caido o lento: 503 reintentable, nunca la ruta en el error.
+        // PS/B5: la URL ya firmada se reutiliza (le queda mas de la mitad de su vida): sin otra firma, misma URL y caducidad real.
         upstream.resourceLookup = { """[{"revisiones_pregunta":{"recursos":[$image]}}]""" }
+        val reused = client.call(HttpMethod.Get, "$base/recursos/$resImage")
+        assertEquals(HttpStatusCode.OK, reused.status)
+        assertEquals(obj(body)["url"], obj(reused.bodyAsText())["url"])
+        assertEquals(obj(body)["expiresAt"], obj(reused.bodyAsText())["expiresAt"])
+        assertEquals(signs, upstream.urls.count { "/storage/v1/" in it }, "un acierto de la memoria no firma otra vez")
+        // Storage caido o lento: 503 reintentable, nunca la ruta en el error (recurso sin URL memorizada).
+        upstream.resourceLookup = {
+            """[{"revisiones_pregunta":{"recursos":[${resourceJson(resOther, "imagen", "png", "image/png")}]}}]"""
+        }
         upstream.signStatus = 500
-        val down = client.call(HttpMethod.Get, "$base/recursos/$resImage")
+        val down = client.call(HttpMethod.Get, "$base/recursos/$resOther")
         assertEquals(HttpStatusCode.ServiceUnavailable, down.status)
         assertFalse("preguntas/" in down.bodyAsText())
         // Id mal formado: 400 antes de tocar nada.

@@ -7,6 +7,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.call
+import io.ktor.server.application.install
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
@@ -55,6 +56,48 @@ class PrometheusMetricsTest {
         // pone Ktor por defecto (UptimeMetrics); si un día deja de hacerlo, PROCESS_START_TIME_QUERY se queda sin serie.
         assertTrue(body.lines().any { it.startsWith("build_info{") && "sha=\"" in it && it.trim().endsWith(" 1") }, body.take(400))
         assertTrue(body.lines().any { it.startsWith("process_start_time_seconds ") })
+    }
+
+    /**
+     * PS/B2: ocho tramos fijos (los bordes 1 s y 5 s de las alertas p95/p99 incluidos) en lugar de ~70, y raspar no
+     * llama a la sonda: el gauge lee lo que le dan, y aqui eso cuenta las llamadas sin bloquear nunca.
+     */
+    @Test
+    fun theLatencyHistogramHasTheEightSloBucketsAndScrapingNeverProbesSupabase() = testApplication {
+        val registry = PrometheusMeterRegistry(PrometheusConfig.DEFAULT)
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        application {
+            install(io.ktor.server.metrics.micrometer.MicrometerMetrics) {
+                this.registry = registry
+                metricName = "ktor.http.server.requests"
+                distributionStatisticConfig = httpLatencyDistributionConfig()
+            }
+            registerSupabaseUpGauge(registry) { reads.incrementAndGet(); "UP" }
+            routing {
+                prometheusMetricsRoute(registry) { if (it == "APP_ENV") "dev" else null }
+                get("/probe") { call.respondText("ok") }
+            }
+        }
+
+        client.get("/probe")
+        val body = client.get("/metrics").bodyAsText()
+        val probeBuckets = body.lines().filter {
+            it.startsWith("ktor_http_server_requests_seconds_bucket{") && "route=\"/probe\"" in it
+        }
+        val les = probeBuckets.map { it.substringAfter(",le=\"").substringBefore('"') }.toSet()
+        assertEquals(setOf("0.05", "0.1", "0.25", "0.5", "1.0", "2.5", "5.0", "10.0", "+Inf"), les, probeBuckets.joinToString("\n"))
+        val upLine = body.lines().firstOrNull { it.startsWith("upstream_supabase_up") && !it.startsWith("upstream_supabase_up_") }
+        assertEquals(1.0, upLine?.substringAfterLast(' ')?.toDoubleOrNull(), "gauge: $upLine")
+        // El gauge solo LEE la respuesta guardada: la lambda inyectada es esa lectura, nunca una sonda en linea.
+        assertEquals(1, reads.get())
+    }
+
+    @Test
+    fun theProductionGaugeReadsTheCachedAnswerInsteadOfProbing() {
+        // El default de registerSupabaseUpGauge es la lectura cacheada (ver ReadinessGraceTest para su comportamiento).
+        val source = java.io.File("src/main/kotlin/com/oposicontrol/backend/PrometheusMetrics.kt").readText()
+        assertTrue("readiness: () -> String = ::cachedSupabaseReadiness" in source)
+        assertFalse("::checkSupabaseReadiness" in source, "raspar /metrics no debe volver a sondear Supabase")
     }
 
     // -----------------------------------------------------------------

@@ -542,9 +542,9 @@ fun Application.module() {
         null
     }
     // V1 wave 2: generacion diaria del reto + reintento de OT diferidos (ambos idempotentes y bajo cerrojo consultivo en la base; apagado con CHALLENGE_JOB_SECONDS=0).
-    // CAND-03: solo donde se montan las rutas del Bot (bot, combined); nunca en consumer ni control.
-    if (serverProfile.runsBotJobs) {
-        TransportEconomyUpstream.fromEnvironment()?.let { upstream ->
+    // PS/B7 (sustituye a CAND-03): solo en control (y combined) salvo CHALLENGE_JOB_ENABLED; con su propio timeout >= 35 s.
+    if (DailyChallengeJob.runsOn(serverProfile)) {
+        SupabaseRequestTransport.fromEnvironment(requestTimeout = DailyChallengeJob.requestTimeoutFrom())?.let(::TransportEconomyUpstream)?.let { upstream ->
             val images = ForoImageService.fromEnvironment()
             val job = DailyChallengeJob.start(this, upstream, DailyChallengeJob.intervalFrom(), { message -> log.warn(message) }) { var rounds = 0; do { val purged = images?.sweep(50) ?: 0; rounds++ } while (purged >= 50 && rounds < 4) }
             monitor.subscribe(ApplicationStopped) { job?.cancel() }
@@ -1579,7 +1579,7 @@ internal class SupabaseContentGateway private constructor(
     private val serviceRoleKey: String,
     private val examResourcesBucket: String,
     private val json: Json,
-    private val client: HttpClient = newUpstreamHttpClient(),
+    private val client: HttpClient = sharedUpstreamHttpClient,
 ) {
     @Volatile
     private var storageBucketChecked = false

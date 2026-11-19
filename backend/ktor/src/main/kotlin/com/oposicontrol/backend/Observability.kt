@@ -714,8 +714,43 @@ internal class ReadinessGrace(
     private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private var lastUpAtMillis: Long? = null
+
+    // @Volatile: [cachedAnswer] los lee SIN el cerrojo de [check] (que puede estar retenido hasta 5 s por una sonda).
+    @Volatile
     private var lastProbeAtMillis: Long? = null
+
+    @Volatile
     private var lastAnswer: String = "UNKNOWN"
+    private val refreshing = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * PS/B2: lo que publica `upstream_supabase_up`. Devuelve la ULTIMA respuesta guardada sin sondear ni esperar al cerrojo:
+     * raspar `/metrics` ya no hace nunca una peticion a Supabase en el hilo del raspado. Si esa respuesta caduco (o no la
+     * hay), pide UNA sonda en segundo plano con [launch] — Caddy consulta `/health/live`, no `/health/ready`, asi que sin
+     * esto nadie refrescaria el valor. Mientras tanto se publica la anterior (o `UNKNOWN` = 0 justo tras arrancar; la
+     * alerta `SupabaseUnreachable` exige 3 min seguidos).
+     */
+    fun cachedAnswer(launch: (Runnable) -> Unit = ::launchReadinessRefresh): String {
+        val probedAt = lastProbeAtMillis
+        val stale = probedAt == null || nowMillis() - probedAt >= cacheMillis
+        if (stale && refreshing.compareAndSet(false, true)) {
+            try {
+                launch(
+                    Runnable {
+                        try {
+                            check()
+                        } finally {
+                            refreshing.set(false)
+                        }
+                    },
+                )
+            } catch (error: Throwable) {
+                refreshing.set(false)
+                throw error
+            }
+        }
+        return lastAnswer
+    }
 
     @Synchronized
     fun check(): String {
@@ -743,6 +778,16 @@ private val productionReadiness = ReadinessGrace(probe = { probeSupabaseReachabl
 
 /** La sonda que usa produccion: la real con el margen de gracia de [ReadinessGrace]. */
 internal fun checkSupabaseReadiness(): String = productionReadiness.check()
+
+/** PS/B2: la ultima respuesta de la sonda de produccion, sin sondear en el hilo que pregunta (ver [ReadinessGrace.cachedAnswer]). */
+internal fun cachedSupabaseReadiness(): String = productionReadiness.cachedAnswer()
+
+/** Un solo hilo daemon para refrescar la sonda: como mucho una sonda en vuelo por replica (lo garantiza `refreshing`). */
+private val readinessRefreshExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "readiness-refresh").apply { isDaemon = true }
+}
+
+private fun launchReadinessRefresh(task: Runnable) = readinessRefreshExecutor.execute(task)
 
 /**
  * Los checks de `/health/ready`, con la sonda FUERA del hilo de la peticion.
