@@ -272,6 +272,8 @@ private fun Parameters.withoutKey(key: String): Parameters = io.ktor.http.Parame
 internal class CatalogService(
     private val gateway: CatalogGateway,
     private val clock: () -> Instant = Instant::now,
+    /** PS/B5: vida de las caches de capacidades y facetas (por replica). Las pruebas que cambian el upstream a mitad pasan 0. */
+    sharedReadCacheTtlMs: Long = SHARED_READ_CACHE_TTL_MS,
 ) {
     /**
      * V1: nombres legibles de las comunidades (codigo -> nombre), cacheados 5 min. Si la lectura falla el catalogo NO falla:
@@ -285,13 +287,45 @@ internal class CatalogService(
         return runCatching { gateway.communityNames() }.getOrNull()?.also { namesCache.set(now to it) } ?: emptyMap()
     }
 
+    /**
+     * PS/B5: portadas firmadas 1 h y reutilizadas hasta que les quedan 10 min (~50 min): la lista del catalogo sale igual
+     * peticion tras peticion (su ETag sirve) y Storage no firma cada vez las mismas rutas.
+     */
+    private val coverUrls = SignedUrlMemo(minRemainingFraction = COVER_URL_MIN_REMAINING_FRACTION)
+
+    /** PS/B5: capacidades por especialidad (sin fila = `null` = abierto), 60 s por replica. */
+    private val capabilitiesCache = LocalTtlCache<String, SpecialtyAccessCapabilities?>(sharedReadCacheTtlMs, SHARED_READ_CACHE_MAX)
+
+    /** PS/B5: facetas por especialidad (`null` = desbordadas), 60 s por replica: no dependen del usuario. */
+    private val facetsCache = LocalTtlCache<String, AppExamFacets?>(sharedReadCacheTtlMs, SHARED_READ_CACHE_MAX)
+
+    /** Lo mismo que `gateway.capabilitiesFor`, pidiendo solo las especialidades sin entrada fresca. Un fallo no se cachea. */
+    internal fun capabilitiesFor(specialtyIds: Collection<String>): Map<String, SpecialtyAccessCapabilities> {
+        val ids = specialtyIds.distinct()
+        val result = HashMap<String, SpecialtyAccessCapabilities>()
+        val missing = ArrayList<String>()
+        ids.forEach { id ->
+            val hit = capabilitiesCache.peek(id)
+            if (hit == null) missing += id else hit.value?.let { result[id] = it }
+        }
+        if (missing.isNotEmpty()) {
+            val read = gateway.capabilitiesFor(missing)
+            missing.forEach { id ->
+                val value = read[id]
+                capabilitiesCache.put(id, value)
+                if (value != null) result[id] = value
+            }
+        }
+        return result
+    }
+
     // ----- D2-17 -----
     /** Catalogo acotado de especialidades activas con sus capacidades (sin fila de capacidades = abierto, como la politica). */
     suspend fun publicSpecialties(): PublicSpecialtiesResponse = withUpstreamIo {
         val rows = gateway.activeSpecialties(MAX_PUBLIC_SPECIALTIES)
         // Mas que el tope no se trunca en silencio: falla cerrado.
         if (rows.size > MAX_PUBLIC_SPECIALTIES) throw CanonicalErrorCode.UPSTREAM_CONTRACT_ERROR.exception()
-        val capabilities = gateway.capabilitiesFor(rows.map { it.id })
+        val capabilities = capabilitiesFor(rows.map { it.id })
         PublicSpecialtiesResponse(
             rows.map { row ->
                 val c = capabilities[row.id] ?: SpecialtyAccessCapabilities.OPEN
@@ -360,7 +394,11 @@ internal class CatalogService(
     }
 
     /** Facetas sobre el catalogo publicado (acotadas por `especialidadId` si viene). Desbordadas = `null` (nunca truncadas en silencio). */
-    private fun facets(filter: CatalogFilter, now: Instant): AppExamFacets? {
+    private fun facets(filter: CatalogFilter, now: Instant): AppExamFacets? =
+        // PS/B5: 60 s por especialidad (clave "" = sin filtro); `null` (desbordadas) tambien se guarda: no cambia en 60 s.
+        facetsCache.getOrLoad(filter.specialtyId.orEmpty()) { readFacets(filter, now) }
+
+    private fun readFacets(filter: CatalogFilter, now: Instant): AppExamFacets? {
         val rows = gateway.facetRows(filter.specialtyId, now, FACET_ROWS_MAX)
         if (rows.size > FACET_ROWS_MAX) {
             CatalogLogger.warn("facetas omitidas: el catalogo publicado supera {} examenes", FACET_ROWS_MAX)
@@ -547,7 +585,7 @@ internal class CatalogService(
         val inputs = UserAccessInputs(
             premium = premiumFact(userId, now),
             grants = gateway.grantsFor(userId, examIds),
-            capabilities = gateway.capabilitiesFor(exams.map { it.especialidadId }.distinct()),
+            capabilities = capabilitiesFor(exams.map { it.especialidadId }.distinct()),
             userSpecialty = gateway.userSpecialty(userId),
         )
         return decide(exams, inputs, now)
@@ -568,7 +606,7 @@ internal class CatalogService(
         val examIds = exams.map { it.id }.distinct()
         val premium = asyncUpstreamIo { premiumFact(userId, now) }
         val grants = asyncUpstreamIo { gateway.grantsFor(userId, examIds) }
-        val capabilities = asyncUpstreamIo { gateway.capabilitiesFor(exams.map { it.especialidadId }.distinct()) }
+        val capabilities = asyncUpstreamIo { capabilitiesFor(exams.map { it.especialidadId }.distinct()) }
         val specialty = if (known != null) null else asyncUpstreamIo { gateway.userSpecialty(userId) }
         return combine {
             decide(exams, UserAccessInputs(premium.await(), grants.await(), capabilities.await(), specialty?.await() ?: known?.value), now)
@@ -600,7 +638,8 @@ internal class CatalogService(
         val paths = exams.mapNotNull { it.portadaStoragePath?.takeIf(String::isNotBlank) }.distinct()
         if (paths.isEmpty()) return emptyMap()
         return try {
-            gateway.signCovers(paths, COVER_URL_TTL_SECONDS)
+            coverUrls.signAll(COVER_BUCKET_KEY, paths, COVER_URL_TTL_SECONDS) { missing -> gateway.signCovers(missing, COVER_URL_TTL_SECONDS) }
+                .mapValues { it.value?.url }
         } catch (error: Exception) {
             CatalogLogger.warn("firma de portadas fallida ({})", error::class.simpleName)
             emptyMap()
@@ -636,6 +675,14 @@ internal class CatalogService(
         /** D2-17: tope del catalogo de especialidades (hoy 3 en MAIN). */
         const val MAX_PUBLIC_SPECIALTIES = 100
         const val COMMUNITY_NAMES_CACHE_MS = 300_000L
+
+        /** PS/B5: una portada firmada 1 h se reutiliza mientras le quede 1/6 (10 min): ~50 min de URL estable. */
+        const val COVER_URL_MIN_REMAINING_FRACTION = 1.0 / 6.0
+        const val SHARED_READ_CACHE_TTL_MS = 60_000L
+        const val SHARED_READ_CACHE_MAX = 512
+
+        /** Clave de la memoria de portadas: el bucket real lo decide el upstream (SUPABASE_BUCKET_EXAM_RESOURCES). */
+        private const val COVER_BUCKET_KEY = "portadas"
         private val ATTEMPT_STATES = setOf("en_progreso", "finalizado", "abandonado")
 
         /** FA45: `examenes_turno_acceso_check` (20261108100500). */

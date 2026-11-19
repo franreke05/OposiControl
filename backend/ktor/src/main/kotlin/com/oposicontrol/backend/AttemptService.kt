@@ -435,6 +435,12 @@ internal class AttemptService(
     private val clock: () -> Instant = Instant::now,
     private val metrics: io.micrometer.core.instrument.MeterRegistry = BackendPrometheusMetrics.registry,
 ) {
+    /**
+     * PS/B5: URL firmada de cada recurso memorizada mientras le quede la MITAD de su vida (TTL 300 s: se reutiliza 150 s).
+     * No mas: un video se descarga por rangos con esa URL y necesita margen; `expiresAt` sale de la caducidad real.
+     */
+    private val resourceUrls = SignedUrlMemo(minRemainingFraction = 0.5, clock = clock)
+
     // ----- D2-03 -----
     suspend fun start(userId: CanonicalUserId, examId: String, request: AttemptStartRequest): StartedAttempt {
         if (request.modo != null && request.modo !in START_MODES) throw validationError(ErrorIssue("modo", CanonicalIssue.INVALID_FORMAT))
@@ -946,7 +952,9 @@ internal class AttemptService(
         val started = System.nanoTime()
         val resource = gateway.frozenResource(row.id, resourceId, open = row.estado != FINISHED)
         metrics.timer("exam_media_metadata_seconds").record(java.time.Duration.ofNanos(System.nanoTime() - started))
-        QuestionResources.access(resource, resourceId, clock()) { bucket, path, ttl -> gateway.signedUrl(bucket, path, ttl) }
+        QuestionResources.accessSigned(resource, resourceId) { bucket, path, ttl ->
+            resourceUrls.signOne(bucket, path, ttl) { gateway.signedUrl(bucket, path, ttl) }
+        }
     }
 
     private fun resourceDto(resource: RevisionResource): AttemptResourceDto? = QuestionResources.dto(resource)
