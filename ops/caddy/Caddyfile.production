@@ -80,6 +80,13 @@
 		# --- OposiControl (1 instancia): 201 rutas ADMIN, enumeradas. NO se enruta `/admin*` en bloque. ---
 		@control path /api/v1/admin /api/v1/admin/* /admin/audit /admin/audit/* /admin/exam-access /admin/exam-access/* /admin/moderation /admin/moderation/* /admin/news-types /admin/news-types/* /admin/roles /admin/roles/* /admin/settings /admin/settings/* /admin/support /admin/support/* /admin/ticket-wallets /admin/ticket-wallets/* /admin/users /admin/users/* /content/comunidades /content/comunidades/* /content/especialidades /content/especialidades/* /content/etiquetas /content/etiquetas/* /content/noticias /content/noticias/* /content/preguntas /content/preguntas/* /content/rafaga /content/rafaga/* /content/solucionarios /content/solucionarios/* /dashboard/metrics /tags /search /search/reindex
 		handle @control {
+			# C2 (seguridad): tope INCONDICIONAL del cuerpo del plano admin. Lo mayor que acepta Ktor es un recurso de pregunta
+			# (50 MB, el limite del bucket) mas las cabeceras/campos del multipart; portadas 10 MB, PDF 20 MB, JSON 2 MB
+			# (@bounded). OJO: en Caddy `MB` = 10^6 y Ktor cuenta MiB (50 MiB = 52428800 bytes): 54MiB deja ~4 MiB de margen de
+			# multipart; un cuerpo mayor lo corta Caddy sin llegar a Ktor (en 2.6.2 puede salir 413 o 502 del borde).
+			request_body {
+				max_size 54MiB
+			}
 			reverse_proxy ktor-control:8080 {
 				header_up X-Forwarded-For {client_ip}
 				header_up X-Request-Id {http.request.uuid}
