@@ -96,6 +96,7 @@ internal fun Route.oposiBotsAuthRoutes(runtime: OposiBotsAuthRuntime) {
             call.authEndpoint(runtime, OposiBotsAuthOperation.LOGOUT) {
                 val token = requiredBearerToken()
                 requireSubjectLimit(runtime, token)
+                revokeSessionOnLogout(runtime)
                 runtime.gateway.logout(token, authContext(runtime.configuration))
                 respond(HttpStatusCode.NoContent)
             }
@@ -168,6 +169,33 @@ internal fun Route.oposiBotsAuthRoutes(runtime: OposiBotsAuthRuntime) {
                 respond(runtime.gateway.apple(request, authContext(runtime.configuration)))
             }
         }
+    }
+}
+
+/**
+ * SEC-V1-10: ANTES de pedir el logout a GoTrue, la sesion del token (claim `session_id`) y, como el logout es `scope=global`,
+ * todo token del usuario emitido hasta ahora pasan a la deny-list de Valkey: el access token deja de valer en el acto (antes
+ * seguia valiendo hasta su `exp`). Solo con un token que el verificador acepta (firma, emisor, exp; uno ya revocado no
+ * vuelve a escribir). Un token que no verifica sigue hasta GoTrue, que decide como siempre. Valkey caido = 503 reintentable
+ * (fail closed): el logout de GoTrue aun no se pidio, asi que reintentar no pierde la revocacion.
+ */
+internal suspend fun ApplicationCall.revokeSessionOnLogout(runtime: OposiBotsAuthRuntime) {
+    val store = runtime.sessionRevocations ?: return
+    val claims = try {
+        runtime.canonical.resolver.verifiedClaims(this)
+    } catch (domain: BackendDomainException) {
+        if (domain.errorCode == CanonicalErrorCode.UPSTREAM_UNAVAILABLE.name) throw domain
+        return
+    }
+    try {
+        withUpstreamIo {
+            store.revokeAccessToken(
+                AccessTokenRevocationClaims(claims.subject, claims.sessionId, claims.expiresAt),
+                userWide = true,
+            )
+        }
+    } catch (unavailable: java.io.IOException) {
+        throw CanonicalErrorCode.UPSTREAM_UNAVAILABLE.exception(retryAfterSeconds = 5, cause = unavailable)
     }
 }
 

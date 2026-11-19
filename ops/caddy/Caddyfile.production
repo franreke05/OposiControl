@@ -57,9 +57,16 @@
 
 	encode zstd gzip
 
+	# C5 (seguridad): la API solo sirve JSON y binarios (nunca HTML): no se puede enmarcar, no envia Referer, una respuesta
+	# abierta por error en un navegador no ejecuta ni carga nada (CSP `default-src 'none'`) y no pide permisos de hardware.
+	# Validado con la version EXACTA del host (Caddy 2.6.2, ver acta 2026-11-19-ss-seguridad).
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
 		-Server
 	}
 	# Id de peticion generado en el borde (no se confia en uno entrante); el cliente lo recibe y lo cita en soporte.
@@ -80,6 +87,13 @@
 		# --- OposiControl (1 instancia): 201 rutas ADMIN, enumeradas. NO se enruta `/admin*` en bloque. ---
 		@control path /api/v1/admin /api/v1/admin/* /admin/audit /admin/audit/* /admin/exam-access /admin/exam-access/* /admin/moderation /admin/moderation/* /admin/news-types /admin/news-types/* /admin/roles /admin/roles/* /admin/settings /admin/settings/* /admin/support /admin/support/* /admin/ticket-wallets /admin/ticket-wallets/* /admin/users /admin/users/* /content/comunidades /content/comunidades/* /content/especialidades /content/especialidades/* /content/etiquetas /content/etiquetas/* /content/noticias /content/noticias/* /content/preguntas /content/preguntas/* /content/rafaga /content/rafaga/* /content/solucionarios /content/solucionarios/* /dashboard/metrics /tags /search /search/reindex
 		handle @control {
+			# C2 (seguridad): tope INCONDICIONAL del cuerpo del plano admin. Lo mayor que acepta Ktor es un recurso de pregunta
+			# (50 MB, el limite del bucket) mas las cabeceras/campos del multipart; portadas 10 MB, PDF 20 MB, JSON 2 MB
+			# (@bounded). OJO: en Caddy `MB` = 10^6 y Ktor cuenta MiB (50 MiB = 52428800 bytes): 54MiB deja ~4 MiB de margen de
+			# multipart; un cuerpo mayor lo corta Caddy sin llegar a Ktor (en 2.6.2 puede salir 413 o 502 del borde).
+			request_body {
+				max_size 54MiB
+			}
 			reverse_proxy ktor-control:8080 {
 				header_up X-Forwarded-For {client_ip}
 				header_up X-Request-Id {http.request.uuid}

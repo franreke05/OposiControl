@@ -147,6 +147,9 @@ fingerprint "$tmp/f1"
 echo "ok:   bootstrap + $(echo "$pending" | wc -l | tr -d ' ') migraciones aplicadas en orden; VERIFY = 0"
 psqlc < supabase/baseline/assertions.sql >/dev/null 2>"$err" || { grep -E 'ERROR|ASSERT' "$err"; fail "assertions.sql"; }
 echo "ok:   assertions.sql (comportamiento + grants/RLS)"
+# C7 (2026-11-19): ninguna tabla de `public` con INSERT/UPDATE/DELETE/TRUNCATE para anon/authenticated (tambien por columnas).
+psqlc < scripts/db-assert-no-client-writes.sql >/dev/null 2>"$err" || { grep -E 'ERROR|ASSERT' "$err"; fail "db-assert-no-client-writes.sql: escritura directa de cliente en public"; }
+echo "ok:   db-assert-no-client-writes.sql (sin escritura directa de anon/authenticated en public)"
 for v in $(echo "$pending" | sort -r); do
   block "supabase/migrations/$v.sql" ROLLBACK | psqlc >/dev/null 2>"$err" || { cat "$err"; fail "$v: el ROLLBACK falla"; }
 done

@@ -241,6 +241,9 @@ data class VerifiedJwtClaims(
     val subject: String,
     val issuedAt: Long? = null,
     val authTimes: List<Long> = emptyList(),
+    /** SEC-V1-10: claim `session_id` (Supabase) y `exp` (epoch s), para revocar la sesion al cerrar sesion. */
+    val sessionId: String? = null,
+    val expiresAt: Long? = null,
 )
 
 fun CanonicalUserIdentity.requireActiveOrDeletionPending(): CanonicalUserIdentity = when (accountStatus) {

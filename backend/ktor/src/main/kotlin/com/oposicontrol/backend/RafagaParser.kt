@@ -1,6 +1,7 @@
 package com.oposicontrol.backend
 
 import org.apache.pdfbox.Loader
+import org.apache.pdfbox.io.MemoryUsageSetting
 import org.apache.pdfbox.text.PDFTextStripper
 import java.text.Normalizer
 
@@ -216,8 +217,28 @@ internal const val RAFAGA_DISCARDS_EXTRAS_WARNING =
 internal const val PDF_IMPORT_MAX_PAGES = 400
 internal const val PDF_IMPORT_MAX_CHARS = 4_000_000
 
-internal fun extractTextFromPdf(bytes: ByteArray): String =
-    Loader.loadPDF(bytes).use { doc ->
+/**
+ * C2: topes de RECURSOS del lector (ademas de paginas y texto). [PDF_IMPORT_MAX_SCRATCH_BYTES] acota la cache de flujos
+ * (`MemoryUsageSetting`, solo memoria, sin ficheros temporales): un flujo comprimido que se expande mas alla es un
+ * [java.io.IOException] -> 422. [PDF_IMPORT_MAX_MILLIS] es un plazo cooperativo comprobado al cargar y entre paginas: un PDF
+ * que tarda mas se rechaza (422) en vez de ocupar un hilo de IO indefinidamente. No interrumpe una sola pagina patologica
+ * a mitad (PDFBox no atiende interrupciones); el tope de paginas y el de memoria acotan ese caso.
+ */
+internal const val PDF_IMPORT_MAX_SCRATCH_BYTES = 64L * 1024 * 1024
+internal const val PDF_IMPORT_MAX_MILLIS = 30_000L
+
+internal fun extractTextFromPdf(
+    bytes: ByteArray,
+    nowMillis: () -> Long = System::currentTimeMillis,
+    maxMillis: Long = PDF_IMPORT_MAX_MILLIS,
+): String {
+    // Defensa en profundidad: la ruta ya responde 415 a lo que no empieza por `%PDF-`.
+    require(UploadMagic.isPdf(bytes)) { "No es un PDF." }
+    val deadline = nowMillis() + maxMillis
+    fun checkDeadline() = check(nowMillis() <= deadline) { "El PDF tarda demasiado en leerse." }
+    val cache = MemoryUsageSetting.setupMainMemoryOnly(PDF_IMPORT_MAX_SCRATCH_BYTES).streamCache
+    return Loader.loadPDF(bytes, "", null, null, cache).use { doc ->
+        checkDeadline()
         require(doc.numberOfPages <= PDF_IMPORT_MAX_PAGES) { "El PDF tiene mas de $PDF_IMPORT_MAX_PAGES paginas." }
         // Pagina a pagina y con tope: el texto nunca crece en memoria mas alla del limite, lo que haya despues se rechaza.
         val text = StringBuilder()
@@ -227,9 +248,11 @@ internal fun extractTextFromPdf(bytes: ByteArray): String =
             stripper.endPage = page
             text.append(stripper.getText(doc))
             require(text.length <= PDF_IMPORT_MAX_CHARS) { "El PDF contiene demasiado texto para importarlo de una vez." }
+            checkDeadline()
         }
         text.toString()
     }
+}
 
 /** Compatibilidad: el flujo de Ráfaga, que es el que existía antes de que hubiera tipos. */
 internal fun parseRafagaText(text: String): RafagaParseResult = parseQuestionBlocks(text, "rafaga")

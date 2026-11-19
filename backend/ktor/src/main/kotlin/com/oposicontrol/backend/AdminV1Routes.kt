@@ -337,7 +337,10 @@ internal fun String.toForoSnippet(maxLength: Int = 240): String {
  * [idempotency]: almacen del `Idempotency-Key` OPCIONAL de la respuesta de soporte y de la advertencia de moderacion (E2).
  * `null` = una peticion CON clave falla cerrada (500); sin clave, como siempre.
  */
-fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore? = null) {
+fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore? = null) = adminV1Routes(gateway, idempotency, null)
+
+/** SEC-V1-10: [sessionRevocations] = deny-list; al dar de baja una cuenta se revocan sus access tokens vivos. */
+internal fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore?, sessionRevocations: SessionRevocationStore?) {
     route("/api/v1/admin") {
         // F-10: todas las llamadas al gateway, en `withUpstreamIo` (el porqué, en el
         // bloque de comentario de `/examenes`, justo debajo). F-06: los `{id}` que
@@ -693,6 +696,8 @@ fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore? 
                             // petición, y el `+ 1` distingue «justo el límite» de «lo supera».
                             val limited = part.provider().readRemaining(EXAM_COVER_MAX_BYTES + 1L).readByteArray()
                             require(limited.size <= EXAM_COVER_MAX_BYTES) { "El archivo supera el limite de 10 MB." }
+                            // C2: la portada lo es por sus BYTES (PNG/JPEG/WEBP), no solo por el tipo declarado: 415 si no casa.
+                            requireUploadMagic(partMime, limited)
                             fileBytes = limited
                             mimeType = partMime
                             // `originalFileName` ya no se usa: el objeto se nombra con un uuid.
@@ -893,70 +898,89 @@ fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore? 
             post("/{id}/recursos/archivo") {
                 val id = call.requiredPath("id").validatedUuid("id")
                 withUpstreamIo { gateway.requireQuestionAcceptsResources(id) }
-                var fileBytes: ByteArray? = null
+                // C2: el archivo llega a un FICHERO TEMPORAL por trozos (antes, hasta 300 MB en memoria mientras se leia el
+                // multipart). Tope = el del bucket (50 MB); el fichero se borra siempre al terminar.
+                var uploadFile: java.nio.file.Path? = null
                 var mimeType = ""
                 var tipoRecurso = ""
                 var titulo: String? = null
                 var descripcion: String? = null
                 var posicion: Int? = null
                 var recursoId = ""
-                call.receiveMultipart().forEachPart { part ->
-                    try {
-                        when (part) {
-                            is PartData.FormItem -> when (part.name) {
-                                "tipoRecurso" -> tipoRecurso = part.value
-                                "titulo" -> titulo = part.value
-                                "descripcion" -> descripcion = part.value
-                                "posicion" -> posicion = part.value.toIntOrNull()
-                                "recursoId" -> recursoId = part.value
+                try {
+                    // C2: el tope de Ktor para TODO el multipart (formFieldLimit, 50 MiB por defecto) cortaba con un 500 justo en el
+                    // limite; se sube al margen de Caddy para que el 413 propio (QUESTION_RESOURCE_TOO_LARGE) sea el que decide.
+                    call.receiveMultipart(formFieldLimit = QUESTION_RESOURCE_MULTIPART_LIMIT_BYTES).forEachPart { part ->
+                        try {
+                            when (part) {
+                                is PartData.FormItem -> when (part.name) {
+                                    "tipoRecurso" -> tipoRecurso = part.value
+                                    "titulo" -> titulo = part.value
+                                    "descripcion" -> descripcion = part.value
+                                    "posicion" -> posicion = part.value.toIntOrNull()
+                                    "recursoId" -> recursoId = part.value
+                                    else -> Unit
+                                }
+                                is PartData.FileItem -> if (part.name == "file" && uploadFile == null) {
+                                    // El MIME sale de la PARTE, sin parámetros (`; charset=…`), y
+                                    // nunca del nombre del fichero: la extensión del objeto la
+                                    // decide el mapa del servidor.
+                                    mimeType = part.contentType
+                                        ?.let { "${it.contentType}/${it.contentSubtype}" }
+                                        ?.lowercase()
+                                        .orEmpty()
+                                    // F-13: la lectura suspende (trozos de 64 KB) en vez de bloquear el hilo de la peticion.
+                                    uploadFile = part.provider().copyToTempFileLimited(
+                                        maxBytes = QUESTION_RESOURCE_MAX_BYTES.toLong(),
+                                        prefix = "oc-recurso-",
+                                        tooLarge = { domainError("QUESTION_RESOURCE_TOO_LARGE") },
+                                    )
+                                }
                                 else -> Unit
                             }
-                            is PartData.FileItem -> if (part.name == "file") {
-                                // El MIME sale de la PARTE, sin parámetros (`; charset=…`), y
-                                // nunca del nombre del fichero: la extensión del objeto la
-                                // decide el mapa del servidor.
-                                mimeType = part.contentType
-                                    ?.let { "${it.contentType}/${it.contentSubtype}" }
-                                    ?.lowercase()
-                                    .orEmpty()
-                                // F-13: `readRemaining` suspende en vez de bloquear el hilo de
-                                // la petición; el `+ 1` distingue «justo el límite» de «lo supera».
-                                val limited = part.provider()
-                                    .readRemaining(QUESTION_RESOURCE_MAX_BYTES + 1L)
-                                    .readByteArray()
-                                if (limited.size > QUESTION_RESOURCE_MAX_BYTES) throw domainError("QUESTION_RESOURCE_TOO_LARGE")
-                                fileBytes = limited
-                            }
-                            else -> Unit
+                        } finally {
+                            part.dispose()
                         }
-                    } finally {
-                        part.dispose()
                     }
+                    val file = uploadFile ?: throw domainError("QUESTION_RESOURCE_FILE_REQUIRED")
+                    // C2: un tipo ADMITIDO para este recurso tiene que serlo tambien por sus bytes (415). Un tipo no admitido
+                    // sigue con su 422 de siempre (QUESTION_RESOURCE_TYPE_INVALID, en el gateway).
+                    val declaredMime = mimeType.substringBefore(';').trim().lowercase()
+                    if (QUESTION_RESOURCE_MIME[tipoRecurso.trim().lowercase()]?.containsKey(declaredMime) == true) {
+                        requireUploadMagic(declaredMime, withUpstreamIo { file.readUploadHead() })
+                    }
+                    // Ya validado y acotado a 50 MB: la compresion y la subida a Storage trabajan con bytes en memoria.
+                    val bytes = withUpstreamIo { java.nio.file.Files.readAllBytes(file) }
+                    // El id es la clave de idempotencia del reintento: si el cliente lo manda,
+                    // se respeta; si no, esta llamada es necesariamente un primer intento.
+                    val resourceId = recursoId.takeIf { it.isNotBlank() }?.validatedUuid("recursoId")
+                        ?: UUID.randomUUID().toString()
+                    val saved = withUpstreamIo {
+                        // La compresión va DENTRO de `withUpstreamIo` y no antes: es
+                        // trabajo bloqueante —CPU para una imagen, un proceso externo
+                        // para vídeo o audio— y el hilo de Netty no es sitio para eso.
+                        // Aquí ya no se suspende nada, que es lo que exige el contrato
+                        // de `withUpstreamIo`.
+                        val optimized = optimizedQuestionResource(tipoRecurso, mimeType, bytes)
+                        gateway.addRecursoArchivo(
+                            preguntaId = id,
+                            recursoId = resourceId,
+                            tipoRecurso = tipoRecurso,
+                            titulo = titulo,
+                            descripcion = descripcion,
+                            posicion = posicion,
+                            mimeType = optimized.mimeType,
+                            bytes = optimized.bytes,
+                        )
+                    }
+                    call.respond(HttpStatusCode.Created, AdminRecursoResponse(saved))
+                } catch (tooBig: java.io.IOException) {
+                    // El tope del multipart entero de Ktor (formFieldLimit) es un 413 de dominio, no un 500.
+                    if ("formFieldLimit" in tooBig.message.orEmpty()) throw domainError("QUESTION_RESOURCE_TOO_LARGE")
+                    throw tooBig
+                } finally {
+                    uploadFile?.let { runCatching { java.nio.file.Files.deleteIfExists(it) } }
                 }
-                val bytes = fileBytes ?: throw domainError("QUESTION_RESOURCE_FILE_REQUIRED")
-                // El id es la clave de idempotencia del reintento: si el cliente lo manda,
-                // se respeta; si no, esta llamada es necesariamente un primer intento.
-                val resourceId = recursoId.takeIf { it.isNotBlank() }?.validatedUuid("recursoId")
-                    ?: UUID.randomUUID().toString()
-                val saved = withUpstreamIo {
-                    // La compresión va DENTRO de `withUpstreamIo` y no antes: es
-                    // trabajo bloqueante —CPU para una imagen, un proceso externo
-                    // para vídeo o audio— y el hilo de Netty no es sitio para eso.
-                    // Aquí ya no se suspende nada, que es lo que exige el contrato
-                    // de `withUpstreamIo`.
-                    val optimized = optimizedQuestionResource(tipoRecurso, mimeType, bytes)
-                    gateway.addRecursoArchivo(
-                        preguntaId = id,
-                        recursoId = resourceId,
-                        tipoRecurso = tipoRecurso,
-                        titulo = titulo,
-                        descripcion = descripcion,
-                        posicion = posicion,
-                        mimeType = optimized.mimeType,
-                        bytes = optimized.bytes,
-                    )
-                }
-                call.respond(HttpStatusCode.Created, AdminRecursoResponse(saved))
             }
             // `recursoId` va en PRIMERA posición del filtro que componen
             // `updateRecurso`/`archiveRecurso`
@@ -1046,6 +1070,8 @@ fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore? 
                     examenId.validatedUuid("examenId")
                     val bytes = pdfBytes
                         ?: return@post call.respond(HttpStatusCode.BadRequest, ErrorDto("bad_request", "Campo 'file' con el PDF es obligatorio"))
+                    // C2: un PDF lo es por sus bytes (`%PDF-`), no por la extension ni el Content-Type: 415 sin llegar a PDFBox.
+                    if (!UploadMagic.isPdf(bytes)) throw uploadContentMismatch()
                     val actorId = actorIdFromPrincipalName(call.principal<UserIdPrincipal>()?.name)
                     // El flujo canónico hereda los eventos de la ruta retirada
                     // (DEC-IMP-05): el observatorio de importaciones dejaría de ver
@@ -1350,7 +1376,19 @@ fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore? 
                 val body = call.receive<AdminAccountStatusRequest>()
                 val actorId = actorIdFromPrincipalName(call.principal<UserIdPrincipal>()?.name)
                 call.response.header(HttpHeaders.CacheControl, ModerationQueries.NO_STORE)
-                call.respond(withUpstreamIo { gateway.setAccountStatus(userId, body.estado, body.motivo, actorId) })
+                val result = withUpstreamIo { gateway.setAccountStatus(userId, body.estado, body.motivo, actorId) }
+                // SEC-V1-10: una cuenta dada de baja pierde YA sus access tokens vivos (antes valian hasta su `exp` donde no se
+                // mira `estado_cuenta`, p. ej. el JWT de un admin en control). Tambien si ya estaba de baja (`cambiado=false`):
+                // asi un reintento tras un fallo de Valkey completa la revocacion. Valkey caido = 503 (fail closed, reintentable:
+                // el cambio de estado es idempotente).
+                if (result.estado == ACCOUNT_STATUS_BLOCKED && sessionRevocations != null) {
+                    try {
+                        withUpstreamIo { sessionRevocations.revokeAllUserTokens(result.usuarioId) }
+                    } catch (unavailable: java.io.IOException) {
+                        throw CanonicalErrorCode.UPSTREAM_UNAVAILABLE.exception(retryAfterSeconds = 5, cause = unavailable)
+                    }
+                }
+                call.respond(result)
             }
             post("/{id}/tickets") {
                 // MASTER6-SEC-001: el id de ruta se valida antes de tocar nada (el gateway lo repite).
@@ -2526,11 +2564,15 @@ private const val QUESTION_TYPE_WITH_RESOURCES = "inmersiva"
 private const val QUESTION_RESOURCES_BUCKET = "recursos-pregunta"
 
 /**
- * Techo TÉCNICO de lo que se admite recibir, no un límite de producto: el archivo se
- * carga entero en memoria para comprimirlo y el servidor no puede aceptar una
- * cantidad ilimitada. Lo que se sube a Storage es el archivo YA comprimido.
+ * C2 (seguridad, plan 2026-11-19): techo = el limite del bucket `recursos-pregunta` (50 MB). Antes eran 300 MB "para
+ * comprimir antes de subir", pero eso dejaba a cualquier sesion de admin meter 300 MB en la memoria del proceso por
+ * peticion. El archivo llega a un fichero temporal ([copyToTempFileLimited]) y solo se carga en memoria (para comprimirlo
+ * y subirlo) despues de comprobar tamano y tipo real. Caddy corta antes (`request_body max_size 54MiB` en `@control`).
  */
-private const val QUESTION_RESOURCE_MAX_BYTES = 300 * 1024 * 1024
+internal const val QUESTION_RESOURCE_MAX_BYTES = 50 * 1024 * 1024
+
+/** Tope de Ktor para el multipart ENTERO de un recurso: el archivo (50 MiB) + campos y cabeceras; igual que Caddy (54MiB). */
+internal const val QUESTION_RESOURCE_MULTIPART_LIMIT_BYTES: Long = 54L * 1024 * 1024
 
 /** Una hora: suficiente para abrir el material desde la consola y lo bastante corto para que un enlace filtrado caduque. */
 private const val QUESTION_RESOURCE_URL_TTL_SECONDS = 3600
@@ -8207,7 +8249,7 @@ class AdminV1Gateway private constructor(
         ).decodeList<ProductoComercialRow>().firstOrNull()
             ?: error("El producto comercial no se pudo guardar.")
 
-        registrarAuditoria("producto_comercial_guardado", "productos_comerciales", id)
+        registrarAuditoria("producto_comercial_guardado", "productos_comerciales", id, required = true)
         return saved.toDto(tarifas = listTarifas(id))
     }
 
@@ -8256,7 +8298,7 @@ class AdminV1Gateway private constructor(
         ).decodeList<TarifaProductoRow>().firstOrNull()
             ?: error("La tarifa no se pudo guardar.")
 
-        registrarAuditoria("tarifa_producto_guardada", "tarifas_producto_comercial", id)
+        registrarAuditoria("tarifa_producto_guardada", "tarifas_producto_comercial", id, required = true)
         return saved.toDto()
     }
 
@@ -8274,7 +8316,7 @@ class AdminV1Gateway private constructor(
             null,
         ).decodeList<TarifaProductoRow>().firstOrNull()
             ?: throw BackendDomainException("TARIFF_NOT_FOUND", HttpStatusCode.NotFound, "La tarifa no existe.")
-        request("DELETE", "/rest/v1/tarifas_producto_comercial?id=eq.$tarifa&producto_id=eq.$producto", null, prefer = "return=minimal")
+        // SEC-V1-15: ruta de dinero (precio que ve la app). La auditoria va ANTES y es REQUERIDA: sin rastro no se borra.
         registrarAuditoria(
             "tarifa_producto_eliminada",
             "tarifas_producto_comercial",
@@ -8286,7 +8328,9 @@ class AdminV1Gateway private constructor(
                 put("precio_centimos", JsonPrimitive(row.precioCentimos))
                 put("moneda", JsonPrimitive(row.moneda))
             },
+            required = true,
         )
+        request("DELETE", "/rest/v1/tarifas_producto_comercial?id=eq.$tarifa&producto_id=eq.$producto", null, prefer = "return=minimal")
     }
 
     /**
@@ -8318,10 +8362,7 @@ class AdminV1Gateway private constructor(
             )
         }
         val tarifas = listTarifas(id)
-        if (tarifas.isNotEmpty()) {
-            request("DELETE", "/rest/v1/tarifas_producto_comercial?producto_id=eq.$id", null, prefer = "return=minimal")
-        }
-        request("DELETE", "/rest/v1/productos_comerciales?id=eq.$id", null, prefer = "return=minimal")
+        // SEC-V1-15: ruta de dinero. Auditoria ANTES y REQUERIDA: sin rastro no se borra nada.
         registrarAuditoria(
             "producto_comercial_eliminado",
             "productos_comerciales",
@@ -8332,7 +8373,12 @@ class AdminV1Gateway private constructor(
                 put("tipo_producto", JsonPrimitive(row.tipoProducto))
                 put("tarifas", JsonPrimitive(tarifas.size))
             },
+            required = true,
         )
+        if (tarifas.isNotEmpty()) {
+            request("DELETE", "/rest/v1/tarifas_producto_comercial?producto_id=eq.$id", null, prefer = "return=minimal")
+        }
+        request("DELETE", "/rest/v1/productos_comerciales?id=eq.$id", null, prefer = "return=minimal")
     }
 
     // ---------- ESTADO DEL SISTEMA (agregación en Ktor) ----------
@@ -8708,7 +8754,7 @@ class AdminV1Gateway private constructor(
             marketUpsertBody(valid.copy(id = id).toRow(), "descripcion"),
             prefer = "resolution=merge-duplicates,return=representation",
         ).decodeList<PlanRow>().firstOrNull() ?: error("El plan no se pudo guardar.")
-        registrarAuditoria("plan_suscripcion_guardado", "planes_suscripcion", id)
+        registrarAuditoria("plan_suscripcion_guardado", "planes_suscripcion", id, required = true)
         return saved.toDto(listPlanBenefits(id))
     }
 
@@ -8736,7 +8782,7 @@ class AdminV1Gateway private constructor(
             sbJson.encodeToString(listOf(row)),
             prefer = "resolution=merge-duplicates,return=representation",
         ).decodeList<AdminPlanBenefitDto>().firstOrNull() ?: error("El beneficio no se pudo guardar.")
-        registrarAuditoria("beneficio_plan_guardado", "beneficios_plan", row.id)
+        registrarAuditoria("beneficio_plan_guardado", "beneficios_plan", row.id, required = true)
         return saved
     }
 
@@ -8748,13 +8794,15 @@ class AdminV1Gateway private constructor(
             .decodeList<PlanRow>()
             .isNotEmpty()
         if (!exists) throw BackendDomainException("PLAN_BENEFIT_NOT_FOUND", HttpStatusCode.NotFound, "El beneficio no existe.")
-        request("DELETE", "/rest/v1/beneficios_plan?id=eq.$beneficio&plan_id=eq.$plan", null, prefer = "return=minimal")
+        // SEC-V1-15: lo que incluye un plan de pago. Auditoria ANTES y REQUERIDA.
         registrarAuditoria(
             "beneficio_plan_eliminado",
             "beneficios_plan",
             beneficio,
             antes = buildJsonObject { put("plan_id", JsonPrimitive(plan)) },
+            required = true,
         )
+        request("DELETE", "/rest/v1/beneficios_plan?id=eq.$beneficio&plan_id=eq.$plan", null, prefer = "return=minimal")
     }
 
     /**
@@ -8782,7 +8830,7 @@ class AdminV1Gateway private constructor(
                     "Quítalos antes o desactiva el plan.",
             )
         }
-        request("DELETE", "/rest/v1/planes_suscripcion?id=eq.$id", null, prefer = "return=minimal")
+        // SEC-V1-15: plan de pago. Auditoria ANTES y REQUERIDA: sin rastro no se borra.
         registrarAuditoria(
             "plan_eliminado",
             "planes_suscripcion",
@@ -8792,7 +8840,9 @@ class AdminV1Gateway private constructor(
                 put("nombre", JsonPrimitive(row.nombre))
                 put("nivel", JsonPrimitive(row.nivel))
             },
+            required = true,
         )
+        request("DELETE", "/rest/v1/planes_suscripcion?id=eq.$id", null, prefer = "return=minimal")
     }
 
     // ---------- OPOSITICKETS (concesión administrativa + resumen) ----------
@@ -8895,7 +8945,7 @@ class AdminV1Gateway private constructor(
             marketUpsertBody(row, "descripcion"),
             prefer = "resolution=merge-duplicates,return=representation",
         ).decodeList<AdminTicketPackDto>().firstOrNull() ?: error("El pack no se pudo guardar.")
-        registrarAuditoria("pack_opositickets_guardado", "paquetes_opositickets", row.id)
+        registrarAuditoria("pack_opositickets_guardado", "paquetes_opositickets", row.id, required = true)
         return saved
     }
 
@@ -8917,7 +8967,7 @@ class AdminV1Gateway private constructor(
             marketUpsertBody(row, "descripcion", "precio_tickets", "precio_centimos", "seccion", "usos", "duracion_horas", "multiplicador"),
             prefer = "resolution=merge-duplicates,return=representation",
         ).decodeList<AdminServiceDto>().firstOrNull() ?: error("El servicio no se pudo guardar.")
-        registrarAuditoria("servicio_market_guardado", "servicios", row.id)
+        registrarAuditoria("servicio_market_guardado", "servicios", row.id, required = true)
         return saved
     }
 
@@ -8976,7 +9026,7 @@ class AdminV1Gateway private constructor(
             marketUpsertBody(row, "valido_desde", "valido_hasta"),
             prefer = "resolution=merge-duplicates,return=representation",
         ).decodeList<AdminPromotionDto>().firstOrNull() ?: error("La promoción no se pudo guardar.")
-        registrarAuditoria("promocion_guardada", "promociones", row.id)
+        registrarAuditoria("promocion_guardada", "promociones", row.id, required = true)
         // Se devuelve con su recuento de usos, como en el listado: antes volvia sin el y el panel, que sustituye la fila
         // por la respuesta, dejaba de ensenar los usos hasta refrescar. Si el recuento no se puede leer, sin dato (null).
         val usos = runCatching { exactCount("/rest/v1/usos_promocion_usuario?select=id&promocion_id=eq.${row.id}") }.getOrNull()

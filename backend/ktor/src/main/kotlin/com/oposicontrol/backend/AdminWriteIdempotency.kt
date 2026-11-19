@@ -42,14 +42,12 @@ internal fun Route.adminOptionalIdempotency(routeTemplate: String, store: Idempo
 }
 
 @PublishedApi
-internal val adminIdempotentBodyJson = Json {
-    ignoreUnknownKeys = true
-    explicitNulls = false
-}
+internal val adminIdempotentBodyJson = AdminStrictRequestJson
 
 /**
  * El cuerpo de un handler con [adminOptionalIdempotency]: si el plugin ya lo leyo (habia clave) se decodifica de esa
- * copia; si no, el `receive` de siempre (mismos 400/415 que antes).
+ * copia; si no, el `receive` de siempre (mismos 400/415 que antes). C4: estricto en los dos caminos (campo desconocido =
+ * 400 VALIDATION UNKNOWN_FIELD), igual que el ContentNegotiation del plano admin.
  */
 internal suspend inline fun <reified T : Any> ApplicationCall.receiveAdminBody(): T {
     val cached = cachedCanonicalRawBodyOrNull() ?: return receive<T>()
@@ -57,6 +55,7 @@ internal suspend inline fun <reified T : Any> ApplicationCall.receiveAdminBody()
     return try {
         adminIdempotentBodyJson.decodeFromString<T>(String(cached, Charsets.UTF_8))
     } catch (bad: SerializationException) {
+        unknownJsonFieldOf(bad)?.let { throw validationError(ErrorIssue(it, CanonicalIssue.UNKNOWN_FIELD)) }
         throw CanonicalErrorCode.MALFORMED_BODY.exception()
     } catch (bad: IllegalArgumentException) {
         throw CanonicalErrorCode.MALFORMED_BODY.exception()

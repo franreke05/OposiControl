@@ -35,6 +35,9 @@ node_modules/
 .env
 .env.*
 !.env.example
+# C7 (2026-11-19): ficheros de entorno REALES de despliegue (backend.bot.env, compose.env...). Los *.env.example siguen versionados.
+ops/deploy/*.env
+ops/deploy/**/*.env
 iosApp/Configuration/Local.xcconfig
 iosApp/iosApp/LocalSecrets.plist
 iosApp/iosApp/LocalSecrets.env
