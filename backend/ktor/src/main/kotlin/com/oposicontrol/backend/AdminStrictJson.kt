@@ -6,6 +6,7 @@ import io.ktor.serialization.ContentConverter
 import io.ktor.serialization.kotlinx.KotlinxSerializationConverter
 import io.ktor.server.application.ApplicationCallPipeline
 import io.ktor.server.routing.Route
+import io.ktor.server.routing.RoutingNode
 import io.ktor.util.reflect.TypeInfo
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.charsets.Charset
@@ -28,7 +29,9 @@ internal object AdminStrictJsonBodies : AbstractCoroutineContextElement(Key) {
 
 /** Envuelve la ruta (y sus hijas) para que sus cuerpos JSON se decodifiquen con [AdminStrictRequestJson]. */
 internal fun Route.strictAdminJsonBodies() {
-    intercept(ApplicationCallPipeline.Plugins) {
+    // Ktor 3: `Route` es una interfaz; el nodo real (RoutingNode) es la pipeline que admite interceptores.
+    val node = this as? RoutingNode ?: error("strictAdminJsonBodies necesita un RoutingNode")
+    node.intercept(ApplicationCallPipeline.Plugins) {
         withContext(AdminStrictJsonBodies) { proceed() }
     }
 }
