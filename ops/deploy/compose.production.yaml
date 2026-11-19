@@ -120,6 +120,8 @@ services:
       # Revision OposiControl 2026-10-22: 10 s a Supabase en el perfil bot (control sigue en 20 s por los imports). Con 20 s una
       # escritura solo cabia en los primeros 4 s de la peticion (BOT_EDGE_TIMEOUT_MS 25 s - 1 s); con 10 s, en los primeros 14 s.
       UPSTREAM_REQUEST_TIMEOUT_MS: ${BOT_UPSTREAM_REQUEST_TIMEOUT_MS:-10000}
+      # PS/B7: los trabajos periodicos (reto diario y mantenimiento) corren SOLO en ktor-control.
+      CHALLENGE_JOB_ENABLED: "false"
       # JAVA_TOOL_OPTIONS REEMPLAZA al ENV de la imagen: se repite java.awt.headless. Heap al 60 % del limite de memoria
       # del contenedor (mem_limit): el 40 % restante cubre metaspace, pilas de hilos, buffers Netty y TLS. Sin ffmpeg en la
       # ruta bot (no recibe multipart). ExitOnOutOfMemoryError: un OOM reinicia el contenedor limpio en vez de dejar una
@@ -161,6 +163,10 @@ services:
     env_file: *env-control
     environment:
       SERVER_PROFILE: control
+      # PS/B7: los trabajos periodicos corren aqui (no en los bot) con su propio timeout a Supabase (>= 35 s; las RPC de
+      # mantenimiento pueden durar ~30 s). CHALLENGE_JOB_SECONDS (intervalo) se lee de backend.control.env; vacia = 900.
+      CHALLENGE_JOB_ENABLED: "true"
+      CHALLENGE_JOB_UPSTREAM_TIMEOUT_MS: ${CONTROL_CHALLENGE_JOB_UPSTREAM_TIMEOUT_MS:-40000}
       # ffmpeg es un SUBPROCESO de este contenedor (compresion de video/audio de recursos de pregunta, hasta 120 s) y su
       # memoria vive FUERA del heap; una imagen de 50 MP se decodifica en heap (~200 MB). Por eso el heap es solo el 45 %
       # del limite: 0.45 * 2g = ~920 MB de heap y ~1.1 GB para ffmpeg, metaspace e hilos.

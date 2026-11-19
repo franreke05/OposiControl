@@ -89,6 +89,11 @@ class SupabaseRequestTransport internal constructor(
     private val baseUrl: String,
     private val auth: SupabaseRequestAuthPolicy,
     private val client: HttpClient = sharedUpstreamHttpClient,
+    /**
+     * PS/B7: tiempo maximo de cada llamada. Por defecto el del perfil (UPSTREAM_REQUEST_TIMEOUT_MS); los trabajos periodicos
+     * usan uno propio y mas largo ([DailyChallengeJob.requestTimeoutFrom]): una RPC de mantenimiento puede durar ~30 s.
+     */
+    private val requestTimeout: java.time.Duration = UPSTREAM_REQUEST_TIMEOUT,
 ) {
     /**
      * Buckets cuya existencia ya se comprobo en ESTA instancia.
@@ -250,7 +255,7 @@ class SupabaseRequestTransport internal constructor(
         val builder = newAbsoluteBuilder(absoluteUrl = "$baseUrl/storage/v1/bucket", scope = SupabaseAuthScope.Elevated)
             .header("Content-Type", "application/json")
         // Revision 2026-10-22: Storage tambien pasa por el plazo (crear el bucket es idempotente: no marca el punto sin retorno).
-        UpstreamDeadlineGuard.beforeCall("POST", "/storage/v1/bucket", UPSTREAM_REQUEST_TIMEOUT.toMillis())
+        UpstreamDeadlineGuard.beforeCall("POST", "/storage/v1/bucket", requestTimeout.toMillis())
         val response = try {
             client.send(
                 builder.POST(HttpRequest.BodyPublishers.ofString(body)).build(),
@@ -286,7 +291,7 @@ class SupabaseRequestTransport internal constructor(
         val builder = newAbsoluteBuilder(absoluteUrl = url, scope = SupabaseAuthScope.Elevated)
             .header("Content-Type", contentType)
         if (upsert) builder.header("x-upsert", "true")
-        UpstreamDeadlineGuard.beforeCall("PUT", url, UPSTREAM_REQUEST_TIMEOUT.toMillis())
+        UpstreamDeadlineGuard.beforeCall("PUT", url, requestTimeout.toMillis())
         val response = try {
             client.send(
                 builder.POST(HttpRequest.BodyPublishers.ofByteArray(bytes)).build(),
@@ -325,7 +330,7 @@ class SupabaseRequestTransport internal constructor(
     fun storageDelete(bucket: String, objectPath: String): Boolean {
         val url = "$baseUrl/storage/v1/object/$bucket/${encodeObjectPath(objectPath)}"
         val builder = newAbsoluteBuilder(absoluteUrl = url, scope = SupabaseAuthScope.Elevated)
-        UpstreamDeadlineGuard.beforeCall("DELETE", url, UPSTREAM_REQUEST_TIMEOUT.toMillis())
+        UpstreamDeadlineGuard.beforeCall("DELETE", url, requestTimeout.toMillis())
         val response = try {
             client.send(builder.DELETE().build(), HttpResponse.BodyHandlers.ofString())
         } catch (error: Exception) {
@@ -437,7 +442,7 @@ class SupabaseRequestTransport internal constructor(
         newAbsoluteBuilder(absoluteUrl = "$baseUrl$path", scope = scope)
 
     private fun newAbsoluteBuilder(absoluteUrl: String, scope: SupabaseAuthScope): HttpRequest.Builder {
-        val builder = HttpRequest.newBuilder(uriOrRedactedFailure(absoluteUrl)).timeout(UPSTREAM_REQUEST_TIMEOUT)
+        val builder = HttpRequest.newBuilder(uriOrRedactedFailure(absoluteUrl)).timeout(requestTimeout)
         val headers = when (scope) {
             SupabaseAuthScope.Elevated -> auth.elevatedHeaders()
             is SupabaseAuthScope.User -> auth.userScopedHeaders(scope.jwt)
@@ -456,12 +461,12 @@ class SupabaseRequestTransport internal constructor(
     ): HttpResponse<String> {
         // CERT-LOAD-1000 (AdmissionControl.kt): con el plazo de la peticion vencido y nada escrito, no se empieza otra llamada
         // (503 SERVER_BUSY); una LECTURA espera como mucho lo que queda del plazo. Las escrituras nunca se acortan ni se cortan.
-        val timeoutMs = UpstreamDeadlineGuard.beforeCall(operation, path, UPSTREAM_REQUEST_TIMEOUT.toMillis())
+        val timeoutMs = UpstreamDeadlineGuard.beforeCall(operation, path, requestTimeout.toMillis())
         val response = try {
             // EX12/EX13: viaje de ida y vuelta al upstream contado para la peticion en curso (solo si alguien la mide).
             UpstreamCallLedger.record(org.slf4j.MDC.get(MDC_REQUEST_ID))
             val built = request()
-            val effective = if (timeoutMs < UPSTREAM_REQUEST_TIMEOUT.toMillis()) {
+            val effective = if (timeoutMs < requestTimeout.toMillis()) {
                 HttpRequest.newBuilder(built) { _, _ -> true }.timeout(java.time.Duration.ofMillis(timeoutMs.coerceAtLeast(1))).build()
             } else {
                 built
@@ -552,11 +557,14 @@ class SupabaseRequestTransport internal constructor(
          * que es el unico sitio donde se decide la precedencia entre
          * `SUPABASE_SECRET_KEY` y la legacy `SUPABASE_SERVICE_ROLE_KEY`.
          */
-        fun fromEnvironment(environment: (String) -> String? = System::getenv): SupabaseRequestTransport? {
+        fun fromEnvironment(
+            environment: (String) -> String? = System::getenv,
+            requestTimeout: java.time.Duration = UPSTREAM_REQUEST_TIMEOUT,
+        ): SupabaseRequestTransport? {
             val url = environment("SUPABASE_URL")?.trimEnd('/').orEmpty()
             val secretKey = SupabaseRequestAuthPolicy.secretFromEnvironment(environment)
             if (url.isBlank() || secretKey.isBlank()) return null
-            return SupabaseRequestTransport(url, SupabaseRequestAuthPolicy(secretKey))
+            return SupabaseRequestTransport(url, SupabaseRequestAuthPolicy(secretKey), requestTimeout = requestTimeout)
         }
 
         /**
