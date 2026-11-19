@@ -351,8 +351,16 @@ internal fun Application.installBackendStatusPages() {
         // IllegalArgumentException: sin este handler caía en el catch-all y cada
         // payload inválido de cualquier endpoint devolvía un 500 con el nombre de
         // la clase interna esperada. Es un 400 del cliente, y no se filtra el DTO.
-        exception<BadRequestException> { call, _ ->
-            call.respondErrorEnvelope(CanonicalErrorCode.MALFORMED_BODY)
+        exception<BadRequestException> { call, cause ->
+            // C4: con el decodificador ESTRICTO del plano admin un campo que el contrato no declara es 400 VALIDATION
+            // `{campo, UNKNOWN_FIELD}` (no un "cuerpo mal formado" generico). kotlinx corta en el PRIMER campo desconocido.
+            val unknown = unknownJsonFieldOf(cause)
+            if (unknown != null) {
+                val error = validationError(ErrorIssue(unknown, CanonicalIssue.UNKNOWN_FIELD))
+                call.respondErrorEnvelope(error.status, error.errorCode, error.message, error.details)
+            } else {
+                call.respondErrorEnvelope(CanonicalErrorCode.MALFORMED_BODY)
+            }
         }
         // Ktor responde 415 sin cuerpo cuando ningun conversor acepta el Content-Type.
         status(HttpStatusCode.UnsupportedMediaType) { call, _ ->
@@ -516,6 +524,39 @@ internal fun Application.installBackendStatusPages() {
     }
 }
 
+/**
+ * C4 (seguridad sin MFA): Json de los cuerpos del plano admin. Igual que el de la aplicacion para RESPONDER (sin nulos
+ * explicitos, sin pretty print), pero ESTRICTO al recibir: un campo que el DTO no declara es 400 VALIDATION UNKNOWN_FIELD en
+ * vez de ignorarse en silencio (un cliente equivocado o un intento de colar columnas no pasa desapercibido). Solo afecta a
+ * las escrituras (las lecturas no tienen cuerpo). Auditado 2026-11-19: ningun cuerpo que manda el panel Control lleva campos
+ * que su DTO no declare. Se instala como ContentNegotiation de la ruta `gateway-auth` ([installControlRoutes]).
+ */
+internal val AdminStrictRequestJson = Json {
+    ignoreUnknownKeys = false
+    explicitNulls = false
+    prettyPrint = false
+}
+
+private val UNKNOWN_JSON_KEY = Regex("unknown key '([^']{1,128})'")
+private val SAFE_JSON_FIELD_NAME = Regex("^[A-Za-z][A-Za-z0-9_]{0,63}$")
+
+/** El campo desconocido que hizo fallar la decodificacion estricta (en la cadena de causas), o `null`. Nunca repite basura. */
+internal fun unknownJsonFieldOf(cause: Throwable): String? {
+    var current: Throwable? = cause
+    var depth = 0
+    while (current != null && depth < 8) {
+        if (current is SerializationException) {
+            UNKNOWN_JSON_KEY.find(current.message.orEmpty())?.let { match ->
+                val key = match.groupValues[1]
+                return if (SAFE_JSON_FIELD_NAME.matches(key)) key else "(desconocido)"
+            }
+        }
+        current = current.cause
+        depth++
+    }
+    return null
+}
+
 fun Application.module() {
     val json = Json {
         ignoreUnknownKeys = true
@@ -670,6 +711,7 @@ fun Application.module() {
         adminIdempotencyStore = if (serverProfile.mountsControl) PostgrestIdempotencyStore.fromEnvironment() else null,
         admissionSettings = if (serverProfile.mountsBot) AdmissionSettings.fromEnvironment() else AdmissionSettings(enabled = false),
         sessionRevocations = sessionRevocations,
+        adminIpAllowlist = if (serverProfile.mountsControl) AdminIpAllowlist.fromEnvironment() else AdminIpAllowlist.DISABLED,
     )
     configureServerProfile(serverProfile, json, routingDeps)
 }
@@ -681,7 +723,8 @@ fun Application.module() {
 internal fun Application.configureServerProfile(profile: ServerProfile, json: Json, deps: CombinedRoutingDeps) {
     require(profile != ServerProfile.CONSUMER) { "consumer se configura con configureConsumerAuthOnly" }
     install(ContentNegotiation) {
-        json(json)
+        // C4: mismo Json laxo de siempre; estricto SOLO al recibir dentro de la ruta `gateway-auth` (strictAdminJsonBodies).
+        register(io.ktor.http.ContentType.Application.Json, AdminAwareJsonConverter(json))
     }
     // Observability foundation (Observability.kt): request correlation, logs
     // estrategicos, health/readiness. No toca OposiBot -- ver KDoc del archivo.
@@ -768,6 +811,8 @@ internal class CombinedRoutingDeps(
     internal val admissionSettings: AdmissionSettings = AdmissionSettings(),
     /** SEC-V1-10: deny-list de sesiones (baja de cuenta en control). `null` = sin lista (pruebas, desarrollo sin limitador). */
     internal val sessionRevocations: SessionRevocationStore? = null,
+    /** C4: lista opcional de IPs del plano admin. Pruebas: desactivada; produccion: `ADMIN_IP_ALLOWLIST`. */
+    internal val adminIpAllowlist: AdminIpAllowlist = AdminIpAllowlist.DISABLED,
 )
 
 /** Perfil historico: todo. Conjunto de rutas identico al de siempre. */
@@ -869,6 +914,10 @@ internal fun Route.installControlRoutes(deps: CombinedRoutingDeps, includeIntern
     val gateway = contentGateway
     run {
         authenticate("gateway-auth") {
+            // C4: lista opcional de IPs del plano admin (ADMIN_IP_ALLOWLIST; vacia = desactivada). Ver AdminIpAllowlist.kt.
+            install(AdminIpAllowlistPlugin) { allowlist = deps.adminIpAllowlist }
+            // C4: cuerpos de escritura admin con Json ESTRICTO (campo desconocido = 400 VALIDATION UNKNOWN_FIELD).
+            strictAdminJsonBodies()
             // Confina el token estático a superficies legacy locales y exige rol
             // admin a cualquier JWT. Sustituye a un intercept en fase Plugins que
             // nunca llegaba a rechazar nada (ver AdminAuthorizationPlugin).

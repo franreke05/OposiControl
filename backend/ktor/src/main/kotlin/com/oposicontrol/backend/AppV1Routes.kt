@@ -1448,13 +1448,12 @@ class AppV1Gateway private constructor(
         /**
          * Revocar un rol debe surtir efecto en segundos, no en la siguiente sesión.
          *
-         * 90 s y no 30 s (F-17): el panel refresca la franja SYSTEM cada 60 s, y con
-         * un TTL menor que ese refresco CADA refresco pagaba la lectura de rol. Con
-         * 90 s, un administrador con el panel abierto cuesta como mucho una lectura
-         * cada dos refrescos, y una revocación sigue tardando minuto y medio como
-         * máximo en aplicarse.
+         * C4 (seguridad, plan 2026-11-19, sin MFA): 30 s. Antes 90 s (F-17) para que el refresco de 60 s de la franja SYSTEM
+         * no pagara una lectura de rol cada vez; sin segundo factor, que un rol retirado (o una cuenta dada de baja) siga
+         * operando minuto y medio pesa mas que una lectura de rol (con embed, una sola peticion) cada 30 s por administrador
+         * activo. Una revocacion tarda como mucho 30 s en aplicarse.
          */
-        internal const val ADMIN_ROLE_CACHE_TTL_MILLIS = 90_000L
+        internal const val ADMIN_ROLE_CACHE_TTL_MILLIS = 30_000L
         private const val ADMIN_ROLE_CACHE_MAX_ENTRIES = 1_000
 
         /**
