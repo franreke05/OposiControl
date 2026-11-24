@@ -212,7 +212,17 @@ internal fun sessionRevocationStoreFromEnvironment(
         (env("AUTH_RATE_LIMIT_MODE") ?: env(ADMIN_RATE_LIMIT_MODE_ENV)) to (env("VALKEY_URL") ?: env(ADMIN_RATE_LIMIT_VALKEY_URL_ENV))
     }
     return when (mode?.lowercase()) {
-        "valkey" -> url?.let(valkey)
+        // SI-1.4: modo valkey sin URL es una configuracion rota. Arrancar sin deny-list (logout, contrasena y baja sin efecto
+        // hasta que caduque el token) seria fallar en abierto y en silencio: se corta el arranque, como el limitador.
+        "valkey" -> valkey(
+            url ?: error(
+                if (serverProfile == ServerProfile.CONTROL) {
+                    "SESSION_REVOCATION: ADMIN_RATE_LIMIT_MODE=valkey requires ADMIN_RATE_LIMIT_VALKEY_URL"
+                } else {
+                    "SESSION_REVOCATION: rate limit mode valkey requires VALKEY_URL (or ADMIN_RATE_LIMIT_VALKEY_URL)"
+                },
+            ),
+        )
         "memory" -> InMemorySessionRevocationStore()
         else -> null
     }

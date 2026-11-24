@@ -59,4 +59,6 @@
 20261115100000_v1_racha_calendario
 20261115100100_v1_reto_todo_o_nada
 20261115100200_v1_contenido_version
+# SOLO GATE, NO SE APLICA A MAIN (propietario 2026-11-19): 20261119100000 solo reproduce en el gate el estado de MAIN (14 tablas en solo SELECT
+# para clientes, ya cerrado alli por 20261023100000/100600). Manifiesto si14 con clase never. Sera siempre pendiente: MAIN nunca la registra.
 20261119100000_v1_client_write_revoke_baseline

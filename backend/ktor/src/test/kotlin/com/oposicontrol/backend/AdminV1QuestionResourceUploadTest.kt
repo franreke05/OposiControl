@@ -233,6 +233,10 @@ class AdminV1QuestionResourceUploadTest {
 
         assertEquals(HttpStatusCode.PayloadTooLarge, response.status, response.bodyAsText())
         assertTrue(response.bodyAsText().contains("question_resource_too_large"), response.bodyAsText())
+        // SI-1.4: el mensaje que ensena el panel (lee `message` de los primeros 240 caracteres del cuerpo).
+        val body = response.bodyAsText()
+        val expected = "El archivo supera el máximo de 50 MB; comprímelo antes de subirlo."
+        assertTrue(body.indexOf(expected).let { it >= 0 && it + expected.length <= 240 }, body)
         assertTrue(upstream.none { it.uri().rawPath.startsWith("/storage/") }, upstream.describe())
     }
 

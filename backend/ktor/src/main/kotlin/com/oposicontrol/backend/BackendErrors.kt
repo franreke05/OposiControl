@@ -264,7 +264,7 @@ private val SUPABASE_DOMAIN_ERRORS = mapOf(
     ),
     "QUESTION_RESOURCE_TOO_LARGE" to DomainErrorDefinition(
         HttpStatusCode.PayloadTooLarge,
-        "El archivo es demasiado grande: el máximo es 50 MB.",
+        "El archivo supera el máximo de 50 MB; comprímelo antes de subirlo.",
     ),
     "QUESTION_RESOURCE_UPLOAD_REQUIRED" to DomainErrorDefinition(
         HttpStatusCode.UnprocessableEntity,

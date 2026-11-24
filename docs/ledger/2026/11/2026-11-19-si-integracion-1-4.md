@@ -62,17 +62,21 @@ no son pendientes por DEBT-156b). `supabase/baseline/main_shape_subset.sql` (cap
 DELETE/INSERT/UPDATE a authenticated (~2864-2927); los `extra*` crean las tres de planes con los privilegios por defecto (ALL).
 
 - Nueva pendiente `20261119100000_v1_client_write_revoke_baseline` (idempotente, una transacción): solo
-  `REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON <14 tablas> FROM anon, authenticated`. En MAIN es un NO-OP. VERIFY: ningún privilegio de escritura
+  `REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON <14 tablas> FROM anon, authenticated`. No se aplica a MAIN (abajo). VERIFY: ningún privilegio de escritura
   (también por columnas) de anon/authenticated en las 14.
 - Registrada como las demás: `supabase/V1_MIGRATIONS.txt`, `supabase/baseline/PENDING_MIGRATIONS.txt`, `docs/engineering/DEPLOYMENT.md` y
-  manifiesto `ops/deploy/v1/main-migrations-2026-11-si14.manifest` (blob `git hash-object` 12, predecesora `20261115100200`, clase `apply`).
+  manifiesto `ops/deploy/v1/main-migrations-2026-11-si14.manifest` (blob `git hash-object` 12, predecesora `20261115100200`, clase `never`, ver abajo).
 - `scripts/db-assert-no-client-writes.sql`: fuera la tabla `known_debt`; **0 excepciones**.
 - `supabase/baseline/assertions.sql`: caso nuevo: `SET ROLE authenticated; INSERT INTO examenes` → **42501 `permission denied for table examenes`**
   (por privilegio, no por RLS); la misma escritura como `service_role` → OK.
 - `scripts/db-pg17-gate.test.sh`: escenario (k): la pendiente deja de revocar `examenes` → falla su VERIFY con contador 3.
 - **ROLLBACK: no recomendado**, porque reabriría el agujero (escritura directa de clientes con la clave pública). El bloque ROLLBACK existe solo
   para que el gate compruebe la vuelta a F0 en su contenedor desechable; NUNCA ejecutarlo en MAIN.
-- Despliegue: opcional y sin orden respecto a la imagen (NO-OP en MAIN). Si se registra en MAIN, con el script de siempre y el manifiesto `si14`.
+- **SOLO GATE: NO SE APLICA A MAIN** (decisión del propietario tras el APTO con condiciones de Control, 2026-11-19): ni se aplica ni se
+  registra en el historial de MAIN. Marcado en la cabecera de la migración, en `PENDING_MIGRATIONS.txt` y `V1_MIGRATIONS.txt` (comentario: no
+  había marca previa para esto), en `DEPLOYMENT.md` y en el manifiesto `si14` con clase `never` (`apply-main-migration.sh` para en apply y en
+  `--record-only`; solo admite `--verify-only`). `lanzar-v1.sh` solo lee `main-migrations.manifest` y salta toda clase que no sea
+  `apply`/`apply-or-record`: ningún script de despliegue la aplica. Queda pendiente para siempre en el gate (MAIN nunca la registra).
 
 Pruebas de este commit (árbol final):
 - `scripts/db-pg17-gate.sh`: **db-pg17-gate OK** (60 pendientes, VERIFY = 0, `assertions.sql` con el caso 42501/service_role,
@@ -80,3 +84,49 @@ Pruebas de este commit (árbol final):
 - `scripts/db-pg17-gate.test.sh`: **OK (23 escenarios)**, con el nuevo (k).
 - `:backend:dbtest:test` (mutex Gradle): **BUILD SUCCESSFUL, 450 pruebas, 0 fallos**.
 - `scripts/verify-migrations-manifest.sh`: OK (V1 = 56). `verify-migrations-manifest.test.sh`: **OK (47 escenarios)**. `scripts/verify-ops-config.sh`: OK.
+
+## B1 de Control (NO APTO a 3690bb89): tope de 50 MiB por recurso (commit aparte)
+
+Decisión escrita del propietario: «Vídeos: mantenemos el límite de 50 MiB. No ampliar ahora». **El límite NO cambia** (50 MiB de archivo,
+54MiB de cuerpo en Caddy). Lo que cambia es el aviso.
+
+1. **Mensaje del 413 (Ktor).** `QUESTION_RESOURCE_TOO_LARGE` (413) dice ahora «El archivo supera el máximo de 50 MB; comprímelo antes de
+   subirlo.» (`BackendErrors.kt`). La prueba `AdminV1QuestionResourceUploadTest.unArchivoDeMasDe50MbEsUn413SinTocarStorage` comprueba el
+   texto exacto y que cae dentro de los primeros 240 caracteres del cuerpo (los que lee el panel).
+   - **Panel:** sí enseña el `message` del servidor. `KtorQuestionsRepositoryImpl.uploadQuestionResourceFile` → `requireSuccess` lanza
+     `error("backend 413 <ruta>: <240 primeros caracteres del cuerpo>")`; `NetworkResultAdapter.mapBackendFailure` trata todo 4xx que no es
+     401/403/404 como `AppError.Validation(backendMessage(raw))`, con el `"message"` del JSON. No se toca el panel.
+   - **Pendiente (panel, no tocado):** el panel no comprueba el tamaño ANTES de subir (sí lo hace con la portada de 10 MB). Con 50 MB el
+     operador espera la subida entera para ver el error, y no está verificado que el cliente HTTP del panel lea un 413 enviado mientras aún
+     escribe el cuerpo (el servidor responde al pasar de 50 MiB, sin leer el resto). Recomendado: comprobación local de 50 MB en el panel.
+2. **Caddy (el 413 que no pasa por Ktor).** Probado con `caddy:2.6.2` (la del host) y un upstream que lee el cuerpo entero:
+   - **Hallazgo:** con `Content-Length` (lo que manda el panel), un cuerpo de 60 MiB en `@control` NO sale como 413: Caddy 2.6.2 responde
+     **502 con cuerpo vacío** (el `max_size` salta dentro de `reverse_proxy`). Solo el cuerpo `chunked` sale como 413, y vacío.
+   - **Arreglo** (`Caddyfile.hostcaddy` y `Caddyfile.production`): en `handle @control`, antes de `reverse_proxy`, un `Content-Length`
+     > 56623104 (54MiB) se responde 413 con el sobre JSON de Ktor (`question_resource_too_large` y el mensaje de arriba en la ruta
+     `/api/v1/admin/preguntas/*/recursos/archivo`; `payload_too_large` en el resto del plano admin). Además, `handle_errors` viste los 413
+     de `request_body` (cuerpos `chunked`) con el mismo JSON. Cualquier otro error sigue igual.
+   - Resultado probado en 2.6.2: recurso 60 MiB con longitud → 413 JSON del recurso; recurso chunked → 413 JSON del recurso; otra ruta admin
+     60 MiB (con longitud y chunked) → 413 `payload_too_large`; recurso de 1 MiB → pasa (200); GET → pasa; upstream caído → 502 como antes.
+   - `caddy validate` 2.6.2 sobre `Caddyfile.hostcaddy`: **Valid configuration**. `Caddyfile.production` es de la imagen de compose
+     (`caddy:2.11.7`; ya en HEAD no valida con 2.6.2 por `trusted_proxies`): `caddy adapt` 2.11.7 OK (`validate` solo falla por el
+     certificado de origen, que no está en el repo).
+3. **Guía de Arturo** (`docs/import/FORMATO_PDF_IMPORTACION.md`): sección «Recursos de la pregunta» con **máximo 50 MB por recurso**, los
+   formatos admitidos y el mensaje que verá.
+4. **Evidencia: el tope ya era 50 MiB en `e715fade`.** En `e715fade` la ruta de recursos llamaba a `call.receiveMultipart()` sin argumentos
+   (`AdminV1Routes.kt:903`). En el jar `io.ktor:ktor-server-core-jvm:3.2.3` (`ktor-server-core-jvm-3.2.3.jar`, desensamblado con `javap`):
+   - `io.ktor.server.request.ApplicationReceiveFunctionsKt.receiveMultipart$default` (fuente `ApplicationReceiveFunctions.kt`, líneas
+     232-233): sin argumento, `formFieldLimit = -1` y NO llama a `setFormFieldLimit`, así que manda `getFormFieldLimit` (línea 218), que
+     sin atributo devuelve `DEFAULT_FORM_FIELD_LIMIT`.
+   - `io.ktor.server.request.ApplicationReceiveFunctionsJvmKt.getDEFAULT_FORM_FIELD_LIMIT` (fuente `ApplicationReceiveFunctions.jvm.kt`,
+     línea 23): `System.getProperty("io.ktor.server.request.formFieldLimit")?.toLongOrNull() ?: 52428800L` → **52428800 bytes = 50 MiB**.
+     La propiedad no está definida ni en `ops/` ni en el Dockerfile de `e715fade`.
+   Es decir: ningún archivo de más de 50 MiB pasaba antes; SS no redujo nada (solo cambió el 500 en el límite por el 413 propio).
+5. **`SessionRevocation.kt`:** con modo `valkey` y sin URL, `sessionRevocationStoreFromEnvironment` devolvía `null` en silencio (arrancar
+   sin deny-list: logout, contraseña y baja sin efecto hasta que caduque el token). Ahora corta el arranque con `error(...)` nombrando la
+   variable que falta. Prueba nueva `SessionRevocationTest.valkeyModeWithoutUrlFailsInsteadOfReturningNoStore` (control sin
+   `ADMIN_RATE_LIMIT_VALKEY_URL`; bot con `VALKEY_URL` en blanco).
+
+Despliegue añadido: el `Caddyfile.hostcaddy` nuevo ya entra en el paso 3 de la lista (validar en el host con 2.6.2 y `reload`).
+
+Pruebas de este commit: KTOR_B1_RESULT. VOC_B1_RESULT.

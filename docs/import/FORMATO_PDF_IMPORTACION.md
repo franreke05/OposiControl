@@ -107,3 +107,11 @@ MOTIVO_ANULACION: El tribunal la anuló por error en el enunciado.
 1. El panel analiza el PDF y crea un **lote en revisión**: cada pregunta aparece con su estado (lista, advertencia, duplicada o error).
 2. Se revisan, se corrigen o se vinculan las duplicadas, y se pulsa **Publicar lote**.
 3. Al publicar, las preguntas entran en el examen **con sus etiquetas**.
+
+## Recursos de la pregunta (imagen, audio, vídeo)
+
+- Los recursos no van dentro del PDF: se suben uno a uno en el panel, en la pregunta (pestaña de recursos).
+- Formatos: imagen (PNG, JPG, WEBP o GIF), audio (MP3, M4A o WAV) o vídeo (MP4). El archivo tiene que ser del tipo que dice su extensión
+  (un archivo renombrado se rechaza).
+- **Máximo 50 MB por recurso.** Un archivo más grande se rechaza con «El archivo supera el máximo de 50 MB; comprímelo antes de subirlo».
+  Para vídeos largos, comprímelo (por ejemplo, exportándolo a 720p) o pártelo en varios recursos antes de subirlo.

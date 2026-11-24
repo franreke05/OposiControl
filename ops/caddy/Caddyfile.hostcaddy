@@ -54,6 +54,19 @@ api.oposibots.es {
 			request_body {
 				max_size 54MiB
 			}
+			# SI-1.4 (B1, limite de 50 MiB mantenido por el propietario): Caddy 2.6.2 responde 502 VACIO (no 413) cuando un cuerpo
+			# con Content-Length supera max_size dentro de reverse_proxy (probado con caddy:2.6.2 y un upstream que lee el cuerpo).
+			# Por eso se corta ANTES de proxyar, por Content-Length, con el mismo sobre JSON que Ktor; el cuerpo `chunked` (sin
+			# longitud) lo corta request_body y lo viste handle_errors (abajo). 56623104 = 54MiB.
+			@resource_oversize {
+				path_regexp ^/api/v1/admin/preguntas/[^/]+/recursos/archivo$
+				expression `{http.request.header.Content-Length} != "" && int({http.request.header.Content-Length}) > 56623104`
+			}
+			@control_oversize expression `{http.request.header.Content-Length} != "" && int({http.request.header.Content-Length}) > 56623104`
+			header @control_oversize Content-Type "application/json; charset=utf-8"
+			header @control_oversize Connection close
+			respond @resource_oversize `{"error":"question_resource_too_large","message":"El archivo supera el máximo de 50 MB; comprímelo antes de subirlo.","code":"QUESTION_RESOURCE_TOO_LARGE"}` 413
+			respond @control_oversize `{"error":"payload_too_large","message":"La peticion es demasiado grande.","code":"PAYLOAD_TOO_LARGE"}` 413
 			reverse_proxy 127.0.0.1:18083 {
 				header_up X-Forwarded-For {remote_host}
 				header_up X-Request-Id {http.request.uuid}
@@ -105,6 +118,23 @@ api.oposibots.es {
 		}
 		handle {
 			respond 404
+		}
+	}
+	# SI-1.4: el 413 de request_body (cuerpo chunked > 54MiB en el plano admin, o > 2MB/3MB en el resto) sale con el sobre
+	# JSON de Ktor en vez de vacio; el panel ensena su `message`. Cualquier otro error (502, 503...) sigue igual que antes.
+	handle_errors {
+		@resource_too_large {
+			expression {http.error.status_code} == 413
+			path_regexp ^/api/v1/admin/preguntas/[^/]+/recursos/archivo$
+		}
+		handle @resource_too_large {
+			header Content-Type "application/json; charset=utf-8"
+			respond `{"error":"question_resource_too_large","message":"El archivo supera el máximo de 50 MB; comprímelo antes de subirlo.","code":"QUESTION_RESOURCE_TOO_LARGE"}` 413
+		}
+		@too_large expression {http.error.status_code} == 413
+		handle @too_large {
+			header Content-Type "application/json; charset=utf-8"
+			respond `{"error":"payload_too_large","message":"La peticion es demasiado grande.","code":"PAYLOAD_TOO_LARGE"}` 413
 		}
 	}
 }

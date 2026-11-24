@@ -3,6 +3,10 @@
 -- directo en las 14 tablas heredadas de contenido/planes. Forward-only, idempotente, UNA transaccion.
 -- =============================================================================
 --
+-- SOLO GATE: NO SE APLICA A MAIN (decision del propietario, 2026-11-19; APTO con condiciones de Control). No se registra en
+-- supabase_migrations de MAIN. Manifiesto ops/deploy/v1/main-migrations-2026-11-si14.manifest con clase `never`
+-- (apply-main-migration.sh solo admite --verify-only). Sigue en PENDING_MIGRATIONS.txt porque el gate la necesita.
+--
 -- ESTADO DE MAIN: estas 14 tablas YA solo tienen SELECT para anon/authenticated: lo cerraron a mano (GO del propietario)
 -- 20261023100000_security_content_admin_write_revoke y 20261023100600_security_plans_store_client_write_revoke, que NO son
 -- pendientes del gate (DEBT-156b). En MAIN esta migracion es un NO-OP.

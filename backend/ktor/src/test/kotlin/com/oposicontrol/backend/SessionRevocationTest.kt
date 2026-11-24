@@ -176,6 +176,20 @@ class SessionRevocationTest {
         assertEquals(7_200, jwtMaxLifetimeSeconds(mapOf(JWT_MAX_LIFETIME_SECONDS_ENV to "7200")::get))
     }
 
+    /** SI-1.4: modo valkey sin URL no arranca sin deny-list en silencio (antes devolvia null). */
+    @Test
+    fun valkeyModeWithoutUrlFailsInsteadOfReturningNoStore() {
+        val fake: (String) -> SessionRevocationStore = { error("must not be built without a URL") }
+        val control = assertFailsWith<IllegalStateException> {
+            sessionRevocationStoreFromEnvironment(ServerProfile.CONTROL, mapOf("ADMIN_RATE_LIMIT_MODE" to "valkey")::get, fake)
+        }
+        assertTrue(control.message.orEmpty().contains("ADMIN_RATE_LIMIT_VALKEY_URL"), control.message)
+        val bot = assertFailsWith<IllegalStateException> {
+            sessionRevocationStoreFromEnvironment(ServerProfile.BOT, mapOf("AUTH_RATE_LIMIT_MODE" to "valkey", "VALKEY_URL" to "  ")::get, fake)
+        }
+        assertTrue(bot.message.orEmpty().contains("VALKEY_URL"), bot.message)
+    }
+
     // ---------------- logout ----------------
 
     private class LogoutGateway : OposiBotsAuthGateway by NoAuthGateway {
