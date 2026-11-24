@@ -26,8 +26,10 @@ API="${OPOSI_API_URL:-https://api.oposibots.es}"
 SSH_BIN="${OPOSI_SSH_BIN:-/c/Windows/System32/OpenSSH/ssh.exe}"; [ -x "$SSH_BIN" ] || SSH_BIN=ssh
 PG_IMAGE="public.ecr.aws/supabase/postgres:17.6.1.171"
 ENV_DIR='~/oposibots-stack/env'
-OLD_BOT="oposicontrol-backend:cfa2e14afc8e"
-OLD_CONTROL="oposicontrol-backend:d922357e84d3"
+# Vuelta atras: pasar OLD_BOT/OLD_CONTROL con la imagen que corria antes del despliegue (paso8 la guarda). Los valores
+# por defecto son las imagenes PRE-V1: solo valen si MAIN NO tiene migraciones V1.
+OLD_BOT="${OLD_BOT:-oposicontrol-backend:cfa2e14afc8e}"
+OLD_CONTROL="${OLD_CONTROL:-oposicontrol-backend:d922357e84d3}"
 REPO="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "$REPO"
 
@@ -271,7 +273,7 @@ humo)
 
 imagenes-anteriores)
   titulo "R-0/R-1: volver a $OLD_BOT (bots) y $OLD_CONTROL (control)"
-  echo "ATENCION: solo vale si MAIN NO tiene migraciones V1 (o ya se deshicieron con sus ROLLBACK, seccion 7)."
+  echo "ATENCION: sin OLD_BOT/OLD_CONTROL explicitos son las imagenes PRE-V1, que solo valen si MAIN NO tiene migraciones V1. Tras la 1.4: OLD_BOT=<imagen paso 7> OLD_CONTROL=<imagen paso 7>."
   confirmar VOLVER "poner BACKEND_IMAGE=$OLD_BOT y CONTROL_IMAGE=$OLD_CONTROL en compose.env y arrancar los tres Ktor"
   C="$(compose_cmd)"
   r "cd $ENV_DIR && cp -a compose.env compose.env.bak-$(date +%Y%m%d%H%M) && sed -i -e 's|^BACKEND_IMAGE=.*|BACKEND_IMAGE=$OLD_BOT|' compose.env && \
