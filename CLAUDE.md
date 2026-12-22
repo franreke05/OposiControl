@@ -18,10 +18,11 @@ Panel de administración (escritorio y móvil) y servidor de OposiBot: exámenes
 ## En qué rama trabajar (visto el 2026-12-19)
 
 - `develop` es la base de integración. La carpeta principal va por detrás de `origin/develop`: actualízala antes de empezar.
-- `si/integracion-1-4` tiene commits que **no están en GitHub**. No la borres.
+- `si/integracion-1-4` es la versión 1.4 del servidor (en GitHub desde el 2026-12-22, sin fusionar en `develop` ni desplegar). No la borres.
+- `feature/mejoras-contenido` sale de ella: es la rama de las mejoras del importador y de las preguntas.
 - Compruébalo antes de fiarte: `git status -sb` y `git worktree list`.
 
-## Comandos (Windows, desde la raíz)
+## Comandos (Windows, desde la raíz; en Mac usa `./gradlew`)
 
 ```powershell
 .\gradlew.bat :backend:ktor:test --no-daemon --console=plain
