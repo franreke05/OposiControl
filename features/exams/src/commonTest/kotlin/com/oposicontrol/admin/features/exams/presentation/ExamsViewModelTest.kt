@@ -401,6 +401,32 @@ class ExamsViewModelTest {
         assertEquals("question-tcae-1", questions.first().id)
     }
 
+    /**
+     * Petición 0: imagen, audio y vídeo no se suben desde aquí (el servidor rechaza
+     * siempre una ruta escrita). Se dice al momento dónde hacerlo, sin llamar a la red.
+     */
+    @Test
+    fun `un video no se sube desde el editor de examenes y se manda a Preguntas`() = runTest {
+        val viewModel = buildViewModel(ExamsTestRepository())
+        advanceUntilIdle()
+        viewModel.dispatch(ExamsIntent.SelectExam("exam-tcae-marzo"))
+        advanceUntilIdle()
+        viewModel.dispatch(ExamsIntent.SelectQuestion("question-tcae-1"))
+        advanceUntilIdle()
+        viewModel.dispatch(ExamsIntent.AddResource)
+        advanceUntilIdle()
+        val id = viewModel.state.value.editorResources.last().id
+        viewModel.dispatch(ExamsIntent.UpdateResourceType(id, "video"))
+        viewModel.dispatch(ExamsIntent.UpdateResourceValue(id, "/Users/x/clase.mp4"))
+        advanceUntilIdle()
+        viewModel.dispatch(ExamsIntent.UploadResource(id))
+        advanceUntilIdle()
+
+        val upload = viewModel.state.value.resourceUploadStates[id]
+        assertTrue(upload is UiAsync.Error, "no debe intentar la subida: $upload")
+        assertTrue(upload.error.message.contains("Preguntas"), upload.error.message)
+    }
+
     // Regresión del bug donde saveExam() nunca incluía `code` al construir el
     // Exam a persistir: cualquier edición borraba en silencio el código real
     // que el servidor había autogenerado al crear el examen.

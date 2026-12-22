@@ -272,11 +272,11 @@ private val SUPABASE_DOMAIN_ERRORS = mapOf(
     ),
     "QUESTION_IMMERSIVE_REQUIRES_AUDIO" to DomainErrorDefinition(
         HttpStatusCode.UnprocessableEntity,
-        "Una pregunta inmersiva necesita al menos un audio para poder usarse. Añade el audio y vuelve a intentarlo.",
+        "Una pregunta inmersiva necesita al menos un audio o un vídeo para poder usarse. Añádelo y vuelve a intentarlo.",
     ),
     "EXAM_PUBLISH_IMMERSIVE_WITHOUT_AUDIO" to DomainErrorDefinition(
         HttpStatusCode.UnprocessableEntity,
-        "El examen tiene preguntas inmersivas sin audio. Añádeles un audio o quítalas del examen antes de publicar.",
+        "El examen tiene preguntas inmersivas sin audio ni vídeo. Añádeles uno o quítalas del examen antes de publicar.",
     ),
     // IMPORTACIONES (IM3, KI0-6). Los mensajes hablan de lo que el administrador
     // tiene que HACER, no de la fila ni de la restricción que saltó: el cuerpo de

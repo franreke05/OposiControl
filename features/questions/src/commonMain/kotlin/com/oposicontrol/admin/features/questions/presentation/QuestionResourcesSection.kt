@@ -127,7 +127,7 @@ internal fun QuestionResourcesSection(
                     )
                 }
             }
-            if (detail != null && detail.lacksRequiredAudio()) {
+            if (detail != null && detail.lacksRequiredMedia()) {
                 Text(
                     text = QUESTION_IMMERSIVE_NEEDS_AUDIO,
                     style = MaterialTheme.typography.bodySmall,
@@ -459,6 +459,11 @@ private fun QuestionResourceFileField(
             fontWeight = FontWeight.SemiBold,
             color = tokens.textPrimary,
         )
+        Text(
+            text = form.kind.formatHint(),
+            style = MaterialTheme.typography.bodySmall,
+            color = tokens.textSecondary,
+        )
         if (!picker.available) {
             Text(
                 text = QUESTION_RESOURCE_PICKER_UNAVAILABLE_NOTE,
@@ -499,6 +504,9 @@ private fun QuestionResourceFileField(
                     onClick = { onIntent(QuestionsIntent.ClearResourceFile) },
                     enabled = !saving,
                 )
+            }
+            form.fileSizeError()?.let { tooBig ->
+                Text(text = tooBig, style = MaterialTheme.typography.bodySmall, color = tokens.dangerInk)
             }
         }
         Text(

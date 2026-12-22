@@ -1,5 +1,11 @@
 # Current State
 
+## Mejoras de contenido, fase A (peticiones 7 y 0) — 2026-12-22 (rama `feature/mejoras-contenido`) — `CURRENT_IMPLEMENTATION`, NO desplegado
+
+- Petición 7 (editar respuestas daba «necesita cuatro opciones»): el panel omitía `esCorrecta=false` (Json sin `encodeDefaults`) y `preguntaCambiosFrom` lo convertía en `null`. Arreglo en los dos lados: el servidor lee el campo ausente como `false` (vale para los paneles ya instalados) y `QOpcionDto`/`AdminOpcionDto` llevan `@EncodeDefault(ALWAYS)`. Quitado `QUESTION_OPTIONS_RISK_NOTE`. SQL sin cambios.
+- Petición 0 (vídeos en inmersivas): el panel rechaza ANTES de subir un archivo de más de 50 MB, con su peso, y enseña formato y máximo por tipo. Una inmersiva es utilizable con audio O vídeo activo (decisión del propietario 2026-12-22); los códigos `QUESTION_IMMERSIVE_REQUIRES_AUDIO` y `EXAM_PUBLISH_IMMERSIVE_WITHOUT_AUDIO` se conservan (contrato), solo cambian la regla y los textos. El editor de exámenes (móvil) ya no intenta subir imagen, audio o vídeo por ruta (el servidor la rechazaba siempre) y manda a Preguntas. Sin migraciones. Pendiente: confirmar con quien sube los exámenes el mensaje, peso y formato del vídeo que fallaba.
+- Despliegue: el arreglo del servidor necesita imagen Ktor nueva; el del panel, instalador nuevo. Sin dependencia de orden entre ellos.
+
 ## Calendario de racha (F31, FA56) — 2026-11-15 (rama local `f31/racha-calendario` desde develop `39b5dd85`, sin push) — `CURRENT_IMPLEMENTATION`, NO aplicada a MAIN
 
 - D3-26 `GET /api/v1/app/racha/calendario?mes=YYYY-MM` -> `{mes, hoy, rachaActual, rachaMaxima, rachaMes, dias[{fecha, estado SUPERADO|FALLADO|PROTEGIDO|PENDIENTE|SIN_ACTIVIDAD}]}` (dias hasta hoy; meses desde el del primer reto; 400 VALIDATION fuera de rango).

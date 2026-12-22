@@ -5208,8 +5208,9 @@ class AdminV1Gateway private constructor(
     }
 
     /**
-     * Una inmersiva sin ningún audio ACTIVO se guarda pero no se puede usar: ni entrar en
-     * un examen ni publicarse en uno. El resto de tipos no piden nada.
+     * Una inmersiva sin ningún audio ni vídeo ACTIVO se guarda pero no se puede usar: ni
+     * entrar en un examen ni publicarse en uno (petición 0: el vídeo basta, decisión de
+     * 2026-12-22). El resto de tipos no piden nada. El código de error se conserva: es contrato.
      *
      * Una pregunta que no existe pasa de largo: su 404 lo da quien la use después.
      */
@@ -5222,13 +5223,13 @@ class AdminV1Gateway private constructor(
         if (!tipo.trim().equals(QUESTION_TYPE_WITH_RESOURCES, ignoreCase = true)) return
         val conAudio = request(
             "GET",
-            "/rest/v1/recursos_pregunta?select=id&pregunta_id=eq.$preguntaId&activo=eq.true&tipo_recurso=eq.audio&limit=1",
+            "/rest/v1/recursos_pregunta?select=id&pregunta_id=eq.$preguntaId&activo=eq.true&tipo_recurso=in.(audio,video)&limit=1",
             null,
         ).decodeList<JsonObject>().isNotEmpty()
         if (!conAudio) throw domainError("QUESTION_IMMERSIVE_REQUIRES_AUDIO")
     }
 
-    /** Lo mismo sobre un examen entero: no se publica con una inmersiva vinculada que no tenga audio. */
+    /** Lo mismo sobre un examen entero: no se publica con una inmersiva vinculada sin audio ni vídeo. */
     private fun requireExamImmersivesHaveAudio(examenId: String) {
         val inmersivas = request(
             "GET",
@@ -5240,7 +5241,7 @@ class AdminV1Gateway private constructor(
         val conAudio = request(
             "GET",
             "/rest/v1/recursos_pregunta?select=pregunta_id&pregunta_id=in.(${inmersivas.joinToString(",")})" +
-                "&activo=eq.true&tipo_recurso=eq.audio",
+                "&activo=eq.true&tipo_recurso=in.(audio,video)",
             null,
         ).decodeList<JsonObject>().mapNotNull { (it["pregunta_id"] as? JsonPrimitive)?.content }.toSet()
         if (inmersivas.any { it !in conAudio }) throw domainError("EXAM_PUBLISH_IMMERSIVE_WITHOUT_AUDIO")

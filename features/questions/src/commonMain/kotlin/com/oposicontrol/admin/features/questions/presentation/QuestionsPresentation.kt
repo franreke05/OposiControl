@@ -566,17 +566,18 @@ fun questionResourceFormatLabel(mimeType: String?): String? {
 
 const val QUESTION_RESOURCES_EMPTY: String = "Esta pregunta no tiene recursos vinculados."
 
-/** Lo que se dice de una inmersiva sin audio: se guarda, pero el servidor no la deja usar. */
+/** Lo que se dice de una inmersiva sin audio ni vídeo: se guarda, pero el servidor no la deja usar. */
 const val QUESTION_IMMERSIVE_NEEDS_AUDIO: String =
-    "Sin al menos un audio esta pregunta se queda guardada pero no se puede usar: " +
-        "no puede entrar en un examen ni publicarse. Añade un audio."
+    "Sin al menos un audio o un vídeo esta pregunta se queda guardada pero no se puede usar: " +
+        "no puede entrar en un examen ni publicarse. Añade un audio o un vídeo."
 
 /**
- * Una inmersiva es utilizable sólo con al menos un audio. Regla del servidor
- * (`QUESTION_IMMERSIVE_REQUIRES_AUDIO`); aquí se calcula para avisarlo en pantalla.
+ * Una inmersiva es utilizable con al menos un audio o un vídeo (petición 0). Regla del
+ * servidor (`QUESTION_IMMERSIVE_REQUIRES_AUDIO`); aquí se calcula para avisarlo en pantalla.
  */
-fun QuestionDetail.lacksRequiredAudio(): Boolean =
-    type == QuestionType.INMERSIVA && resources.none { it.type == QuestionResourceType.AUDIO }
+fun QuestionDetail.lacksRequiredMedia(): Boolean =
+    type == QuestionType.INMERSIVA &&
+        resources.none { it.type == QuestionResourceType.AUDIO || it.type == QuestionResourceType.VIDEO }
 
 // ---------------------------------------------------------------------------
 // Matriz de honestidad — la UI se pinta desde aquí

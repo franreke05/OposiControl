@@ -1108,10 +1108,11 @@ class QuestionResourceFormTest {
             id = "q-1", code = "P", type = QuestionType.INMERSIVA, statement = "s", options = emptyList(),
             explanation = "", source = "", active = true, difficulty = "media", resources = emptyList(),
         )
-        assertTrue(base.lacksRequiredAudio(), "sin recursos")
-        assertTrue(base.copy(resources = listOf(resource(QuestionResourceType.IMAGE))).lacksRequiredAudio(), "sólo imagen")
-        assertFalse(base.copy(resources = listOf(resource(QuestionResourceType.AUDIO))).lacksRequiredAudio(), "con audio")
-        assertFalse(base.copy(type = QuestionType.RAFAGA).lacksRequiredAudio(), "una ráfaga no pide audio")
+        assertTrue(base.lacksRequiredMedia(), "sin recursos")
+        assertTrue(base.copy(resources = listOf(resource(QuestionResourceType.IMAGE))).lacksRequiredMedia(), "sólo imagen")
+        assertFalse(base.copy(resources = listOf(resource(QuestionResourceType.AUDIO))).lacksRequiredMedia(), "con audio")
+        assertFalse(base.copy(resources = listOf(resource(QuestionResourceType.VIDEO))).lacksRequiredMedia(), "con vídeo (petición 0)")
+        assertFalse(base.copy(type = QuestionType.RAFAGA).lacksRequiredMedia(), "una ráfaga no pide audio")
     }
 
     private fun file() = QuestionResourceFile(fileName = "a.png", mimeType = "image/png", bytes = byteArrayOf(1))
@@ -1133,6 +1134,21 @@ class QuestionResourceFormTest {
                 "$kind sin título",
             )
         }
+    }
+
+    /** Petición 0: más de 50 MB se rechaza antes de subir, diciendo cuánto pesa; 50 MB justos pasan. */
+    @Test
+    fun aFileOverTheLimitIsRejectedBeforeUploadingWithItsSize() {
+        val mb = 1024 * 1024
+        val grande = QuestionResourceFile(fileName = "clase.mp4", mimeType = "video/mp4", bytes = ByteArray(82 * mb - 10))
+        val justo = QuestionResourceFile(fileName = "clase.mp4", mimeType = "video/mp4", bytes = ByteArray(50 * mb))
+
+        assertEquals(
+            "Este vídeo pesa 82 MB; el máximo es 50 MB.",
+            QuestionResourceForm(kind = QuestionResourceKind.VIDEO, title = "Clase", file = grande).validationError(),
+        )
+        assertEquals(null, QuestionResourceForm(kind = QuestionResourceKind.VIDEO, title = "Clase", file = justo).validationError())
+        assertEquals("MP4, máximo 50 MB", QuestionResourceKind.VIDEO.formatHint())
     }
 
     @Test

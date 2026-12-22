@@ -1839,6 +1839,14 @@ class ExamsViewModel(
         if (resourceType == QuestionResourceType.TEXT) {
             return updateStateWithResourceError(resourceId, "Los recursos de texto no necesitan subida.")
         }
+        // ponytail: el servidor rechaza SIEMPRE una ruta escrita para estos tipos
+        // (QUESTION_RESOURCE_UPLOAD_REQUIRED). Se manda a Preguntas, que sube el archivo de verdad.
+        if (resourceType == QuestionResourceType.IMAGE || resourceType == QuestionResourceType.AUDIO || resourceType == QuestionResourceType.VIDEO) {
+            return updateStateWithResourceError(
+                resourceId,
+                "Las imágenes, audios y vídeos se suben desde Preguntas, en el ordenador: abre la pregunta y pulsa «Añadir recurso».",
+            )
+        }
         if (resource.inputValue.isBlank()) {
             return updateStateWithResourceError(resourceId, "Indica un archivo o URL antes de subir.")
         }

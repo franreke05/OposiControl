@@ -160,7 +160,33 @@ fun QuestionResourceForm.withKind(next: QuestionResourceKind): QuestionResourceF
 fun QuestionResourceForm.validationError(): String? = when {
     title.isBlank() -> "El recurso necesita un título."
     file == null -> "Elige el archivo que quieres subir."
-    else -> null
+    else -> fileSizeError()
+}
+
+/** El mismo límite que el servidor (`QUESTION_RESOURCE_MAX_BYTES`) y que el almacén. */
+const val QUESTION_RESOURCE_MAX_BYTES: Int = 50 * 1024 * 1024
+
+/**
+ * Petición 0: un archivo demasiado grande se dice ANTES de subirlo, con su peso.
+ * Se redondea hacia arriba para no decir nunca «pesa 50 MB; el máximo es 50 MB».
+ */
+fun QuestionResourceForm.fileSizeError(): String? {
+    val size = file?.bytes?.size ?: return null
+    if (size <= QUESTION_RESOURCE_MAX_BYTES) return null
+    val mb = (size + 1024 * 1024 - 1) / (1024 * 1024)
+    val what = when (kind) {
+        QuestionResourceKind.IMAGEN -> "Esta imagen"
+        QuestionResourceKind.AUDIO -> "Este audio"
+        QuestionResourceKind.VIDEO -> "Este vídeo"
+    }
+    return "$what pesa $mb MB; el máximo es ${QUESTION_RESOURCE_MAX_BYTES / (1024 * 1024)} MB."
+}
+
+/** Formatos que admite el servidor para cada tipo, y su máximo, tal como se enseñan. */
+fun QuestionResourceKind.formatHint(): String = when (this) {
+    QuestionResourceKind.IMAGEN -> "PNG, JPG, WEBP o GIF, máximo 50 MB"
+    QuestionResourceKind.AUDIO -> "MP3, M4A o WAV, máximo 50 MB"
+    QuestionResourceKind.VIDEO -> "MP4, máximo 50 MB"
 }
 
 /** El borrador que viaja. La posición la decide el servidor: al final de la lista. */
