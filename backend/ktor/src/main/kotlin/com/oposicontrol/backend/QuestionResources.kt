@@ -26,6 +26,8 @@ internal object QuestionResources {
             sizeBytes = longOrNull(resource.bytes)?.takeIf { it >= 0 },
             durationMs = longOrNull(resource.durationMs)?.takeIf { it >= 0 },
             envelope = if (resource.tipo == "audio") AudioEnvelope.fromStored(resource.envelope) else null,
+            enunciado = true.takeIf { resource.enunciado },
+            textoAlternativo = resource.alt.takeIf { resource.enunciado },
         )
     }
 

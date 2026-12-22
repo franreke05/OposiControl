@@ -292,6 +292,10 @@ internal data class AttemptResourceDto(
     val durationMs: Long? = null,
     /** Solo audio. `null` hasta que la ingesta lo calcule una vez (EX14, [AudioEnvelope]). */
     val envelope: AudioEnvelopeDto? = null,
+    /** `true` solo en la imagen del enunciado (cualquier tipo de pregunta); `null` en el resto. */
+    val enunciado: Boolean? = null,
+    /** Texto alternativo de la imagen del enunciado. */
+    val textoAlternativo: String? = null,
 )
 
 /** Envolvente de audio compacta: una muestra UInt8 (0..255, normalizada al pico del fichero) cada [stepMs] ms, en base64. */

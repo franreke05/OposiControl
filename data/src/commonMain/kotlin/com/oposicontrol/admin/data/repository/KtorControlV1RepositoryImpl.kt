@@ -128,6 +128,7 @@ class KtorControlV1RepositoryImpl(
                         motivoAnulacion = draft.reason.trim().takeIf { draft.annulled && it.isNotEmpty() },
                         esReserva = draft.isReserve,
                         ordenReserva = draft.order.trim().toIntOrNull()?.takeIf { draft.isReserve },
+                        sustituyeA = draft.replacesId?.takeIf { draft.isReserve },
                     ),
                 )
             }.checkedBody<OfficialQuestionsDto>("/api/v1/admin/examenes/$examId/preguntas-oficiales/$questionId").toDomain()
@@ -711,8 +712,9 @@ private data class OfficialQuestionDto(
     val esReserva: Boolean = false,
     val ordenReserva: Int? = null,
     val esDemo: Boolean = false,
+    val sustituyeA: String? = null,
 ) {
-    fun toDomain() = OfficialQuestion(preguntaId, posicion, titulo, anulada, motivoAnulacion, esReserva, ordenReserva, esDemo)
+    fun toDomain() = OfficialQuestion(preguntaId, posicion, titulo, anulada, motivoAnulacion, esReserva, ordenReserva, esDemo, sustituyeA)
 }
 
 @Serializable
@@ -748,4 +750,6 @@ private data class OfficialQuestionPutDto(
     val motivoAnulacion: String?,
     val esReserva: Boolean,
     val ordenReserva: Int?,
+    /** `null` viaja explícito: quita la asignación. */
+    val sustituyeA: String?,
 )

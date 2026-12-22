@@ -2,6 +2,7 @@ package com.oposicontrol.admin.domain.repository
 
 import com.oposicontrol.admin.core.common.result.AppResult
 import com.oposicontrol.admin.domain.model.ContentImportBatch
+import com.oposicontrol.admin.domain.model.ContentImportLinkAllResult
 import com.oposicontrol.admin.domain.model.ContentImportStagingItem
 
 interface ContentImportRepository {
@@ -24,4 +25,7 @@ interface ContentImportRepository {
      * diálogo; por defecto se pregunta.
      */
     suspend fun publishImportBatch(batchId: String, confirmExamPublished: Boolean = false): AppResult<ContentImportBatch>
+
+    /** «Vincular todas»: UNA llamada, todo o nada, para las filas pendientes cuyo duplicado es una única pregunta del banco. */
+    suspend fun linkAllDuplicates(batchId: String): AppResult<ContentImportLinkAllResult>
 }

@@ -264,6 +264,7 @@ POST /api/v1/admin/foro/moderar
 POST /api/v1/admin/importaciones/preguntas
 POST /api/v1/admin/importaciones/preguntas/pdf
 POST /api/v1/admin/importaciones/{}/importar
+POST /api/v1/admin/importaciones/{}/vincular-duplicadas
 POST /api/v1/admin/market/packs
 POST /api/v1/admin/market/popups
 POST /api/v1/admin/market/promociones

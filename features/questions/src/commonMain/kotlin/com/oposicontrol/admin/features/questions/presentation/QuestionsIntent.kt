@@ -24,6 +24,9 @@ sealed interface QuestionsIntent {
     data class UpdateType(val type: QuestionType) : QuestionsIntent
     data class UpdateOptionContent(val label: String, val value: String) : QuestionsIntent
     data class SetCorrectOption(val label: String) : QuestionsIntent
+
+    /** 4 (A–D) o 3 (A–C). Con tres se quita la D; si era la correcta, hay que elegir otra. */
+    data class SetOptionCount(val count: Int) : QuestionsIntent
     data class UpdateExplanation(val value: String) : QuestionsIntent
     data class UpdateSource(val value: String) : QuestionsIntent
     data class SetActive(val active: Boolean) : QuestionsIntent
@@ -48,6 +51,9 @@ sealed interface QuestionsIntent {
     // -----------------------------------------------------------------
 
     data object RequestAddResource : QuestionsIntent
+
+    /** Poner o cambiar la imagen del enunciado (cualquier tipo de pregunta). */
+    data object RequestStatementImage : QuestionsIntent
     data object CancelResourceDialog : QuestionsIntent
 
     /** Los tres tipos que se pueden crear: imagen, audio y vídeo. Ver [QuestionResourceKind]. */

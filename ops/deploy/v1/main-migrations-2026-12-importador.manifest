@@ -1,0 +1,12 @@
+# Mejoras del importador 2026-12 (peticiones de contenido 1, 2, 3, 4, 5, 6, 8, 9 y 10). NO aplicadas a MAIN: hace falta el GO del propietario.
+# Uso: MANIFEST=ops/deploy/v1/main-migrations-2026-12-importador.manifest bash ops/deploy/v1/apply-main-migration.sh supabase/migrations/<version>_<nombre>.sql
+# Encadena tras la ventana hf1 + f31 (20261115000000, 20261115100000/100100/100200), tambien pendiente en MAIN a 2026-12-22.
+# version  blob(git hash-object, 12)  predecesora  clase
+20261222100000 0839db82e8f5 20261115100200 apply
+20261222100100 dbbc6a97ee3b 20261222100000 apply
+20261222100200 20092d87175a 20261222100100 apply
+20261222100300 3528e952176b 20261222100200 apply
+20261222100400 adb386d1f1ab 20261222100300 apply
+20261222100500 ca4cce05a83e 20261222100400 apply
+20261222100600 3632c5a89bc1 20261222100500 apply
+20261222100700 f58a589cb305 20261222100600 apply

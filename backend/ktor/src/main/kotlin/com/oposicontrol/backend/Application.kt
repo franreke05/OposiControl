@@ -2031,7 +2031,7 @@ internal class SupabaseContentGateway private constructor(
     private fun validatePregunta(pregunta: PreguntaDto) {
         require(pregunta.enunciado.isNotBlank()) { "La pregunta necesita enunciado." }
         if (pregunta.opciones.isNotEmpty()) {
-            require(pregunta.opciones.size == 4) { "Una pregunta tipo test debe tener exactamente 4 opciones." }
+            require(pregunta.opciones.size in 3..4) { "Una pregunta tipo test debe tener 3 o 4 opciones." }
             require(pregunta.opciones.count { it.esCorrecta } == 1) { "Una pregunta tipo test debe tener exactamente una opcion correcta." }
         }
     }

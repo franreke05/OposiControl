@@ -28,6 +28,7 @@ import com.oposicontrol.admin.core.ui.theme.Spacing
 import com.oposicontrol.admin.domain.model.ContentExamType
 import com.oposicontrol.admin.domain.model.ContentImportBatch
 import com.oposicontrol.admin.domain.model.ContentImportPublishResult
+import com.oposicontrol.admin.domain.model.GradingCheckTexts
 
 /**
  * El rail derecho: qué se está importando, qué admite y qué pasa al publicar.
@@ -304,6 +305,8 @@ private fun ImportPublishResultNotes(result: ContentImportPublishResult) {
 internal fun importPublishWarningText(code: String): String = when (code) {
     "MORE_RESERVES_THAN_MAX" -> "El examen tiene más reservas de las habituales (normalmente 3). No bloquea."
     "ANNULLED_RESERVE_SKIPPED" -> "Una reserva está anulada: se salta y se usa la siguiente."
+    "RESERVE_TARGET_NOT_ANNULLED" -> GradingCheckTexts.RESERVE_TARGET_NOT_ANNULLED_TEXT
+    "ANNULLED_WITHOUT_RESERVE" -> GradingCheckTexts.ANNULLED_WITHOUT_RESERVE_TEXT
     else -> "Aviso del servidor: $code."
 }
 

@@ -141,7 +141,14 @@ data class QuestionResource(
     val publicUrl: String?,
     val mimeType: String?,
     val sortOrder: Int,
+    /** La imagen del enunciado: vale para cualquier tipo y su [description] es el texto alternativo. */
+    val isStatementImage: Boolean = false,
 )
+
+/** El material de apoyo de una inmersiva, sin la imagen del enunciado. */
+fun List<QuestionResource>.supportResources(): List<QuestionResource> = filterNot { it.isStatementImage }
+
+fun List<QuestionResource>.statementImage(): QuestionResource? = firstOrNull { it.isStatementImage }
 
 data class ExamResourceAudit(
     val summary: ExamResourceSummary,

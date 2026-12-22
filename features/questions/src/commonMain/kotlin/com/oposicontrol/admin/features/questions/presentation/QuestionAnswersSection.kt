@@ -24,13 +24,15 @@ import androidx.compose.ui.unit.dp
 import com.oposicontrol.admin.core.ui.components.AppIcon
 import com.oposicontrol.admin.core.ui.components.AppIconImage
 import com.oposicontrol.admin.core.ui.components.FormSection
+import com.oposicontrol.admin.core.ui.components.GlassToggleRow
 import com.oposicontrol.admin.core.ui.components.SemanticRole
 import com.oposicontrol.admin.core.ui.theme.GlassTheme
 import com.oposicontrol.admin.core.ui.theme.Radius
 import com.oposicontrol.admin.core.ui.theme.Spacing
+import com.oposicontrol.admin.domain.model.THREE_OPTIONS_NOTICE
 
 /**
- * Las cuatro opciones y cuál es la correcta.
+ * Las opciones (cuatro, o tres si el examen no trae D) y cuál es la correcta.
  *
  * Una fila por opción, en columna: A, B, C y D empiezan en la misma vertical y se
  * leen de arriba abajo como se responde. La correcta lleva TRES señales — el
@@ -43,11 +45,17 @@ internal fun QuestionAnswersSection(state: QuestionsState, onIntent: (QuestionsI
     val rows = questionAnswerRows(state)
     FormSection(
         title = "Respuestas",
-        description = "Cuatro opciones y una única correcta.",
+        description = "Cuatro opciones (o tres: A, B y C) y una única correcta.",
         icon = AppIcon.CHECK,
         iconRole = SemanticRole.INFO,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            GlassToggleRow(
+                title = "Solo tiene tres opciones (A, B y C)",
+                description = if (rows.size == 3) THREE_OPTIONS_NOTICE else "Quita la opción D. No se puede si la pregunta ya ha salido en exámenes de usuarios.",
+                checked = rows.size == 3,
+                onCheckedChange = { onIntent(QuestionsIntent.SetOptionCount(if (it) 3 else 4)) },
+            )
             rows.forEach { row ->
                 QuestionAnswerRowEditor(
                     row = row,

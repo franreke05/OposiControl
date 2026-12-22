@@ -11,6 +11,7 @@ class ExamCoverResolverTest {
     private val seededCodes = listOf(
         "ES-AN", "ES-AR", "ES-AS", "ES-IB", "ES-CN", "ES-CB", "ES-CL", "ES-CM", "ES-CT", "ES-VC",
         "ES-EX", "ES-GA", "ES-MD", "ES-MC", "ES-NC", "ES-PV", "ES-RI", "ES-CE", "ES-ML",
+        "ES-CE-ML", // conjunta, 20261222100400
     )
 
     @Test
@@ -57,7 +58,7 @@ class ExamCoverResolverTest {
     fun everySeededCommunityHasItsOwnVector() {
         assertEquals(seededCodes.toSet(), ExamCoverResolver.COMMUNITY_VECTORS.keys)
         val assets = seededCodes.map { ExamCoverResolver.resolve("inmersivo", it).assetKey }
-        assertEquals(19, assets.toSet().size, "dos comunidades comparten vector: $assets")
+        assertEquals(20, assets.toSet().size, "dos comunidades comparten vector: $assets")
         assertTrue(assets.all { it.startsWith("vector_") })
     }
 

@@ -34,6 +34,8 @@ data class ImportState(
     val showHowItWorks: Boolean = false,
     /** El servidor pidió confirmar: el examen está publicado y las preguntas se verán al instante. */
     val showPublishConfirm: Boolean = false,
+    /** Confirmación de «Vincular todas». */
+    val showLinkAllConfirm: Boolean = false,
 ) {
     /** Sobre la lista COMPLETA (ráfagas incluidas, KI0-1): filtrar antes dejaba el selector vacío para Ráfaga. */
     val examsForSelectedType: List<Exam>
@@ -75,13 +77,13 @@ fun stagingIsLinked(item: ContentImportStagingItem): Boolean =
  *  - `omitida` es una decisión del revisor y `advertencia` una duda del parser que
  *    exige aprobar u omitir: son dos cosas distintas y no comparten tono.
  *  - Una coincidencia detectada por la base es DUPLICADA aunque el estado diga `ok`,
- *    mientras la fila no esté vinculada, omitida ni importada.
+ *    mientras la fila no esté vinculada, omitida, importada ni marcada como repetición a propósito.
  *  - La anulación NO cambia el tono: es un dato de la pregunta en el examen.
  */
 fun stagingTone(item: ContentImportStagingItem): ReviewFilter = when {
     item.isStatus("importada") -> ReviewFilter.IMPORTADA
     item.isStatus("omitida") -> ReviewFilter.OMITIDA
-    item.duplicate != null && !stagingIsLinked(item) -> ReviewFilter.DUPLICADA
+    item.duplicate != null && !stagingIsLinked(item) && !item.deliberateRepeat -> ReviewFilter.DUPLICADA
     item.isStatus("advertencia") -> ReviewFilter.ADVERTENCIA
     item.isStatus("duplicada_candidata") -> ReviewFilter.DUPLICADA
     !item.parseError.isNullOrBlank() -> ReviewFilter.ERROR

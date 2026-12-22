@@ -79,6 +79,7 @@ class GradingRulesValidatorTest {
 
     @Test
     fun serverCodesHaveReadableTexts() {
+        assertTrue(GradingCheckTexts.warning("ANNULLED_WITHOUT_RESERVE").contains("no puntúan"))
         listOf("REEMPLAZO_NOT_ENOUGH_RESERVES", "RESERVE_ORDER_GAPS", "RESERVE_WITHOUT_MAIN", "RESERVE_BEFORE_MAIN", "DEMO_CONFLICT")
             .forEach { assertFalse(GradingCheckTexts.problem(it).startsWith("El servidor ha detectado")) }
         assertTrue(GradingCheckTexts.problem("OTRO").startsWith("El servidor"))

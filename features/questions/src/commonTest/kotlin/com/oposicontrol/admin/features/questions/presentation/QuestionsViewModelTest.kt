@@ -748,6 +748,54 @@ class QuestionsViewModelTest {
         )
     }
 
+    /** Petición 6: la imagen del enunciado vale en una ráfaga, pide texto alternativo y no bloquea el tipo. */
+    @Test
+    fun theStatementImageIsOfferedForAnyTypeAndNeedsAnAlternativeText() = runTest {
+        val repository = FakeQuestionsRepository(
+            listResult = AppResult.Success(listOf(listItem())),
+            detailResult = AppResult.Success(immersiveDetail().copy(type = QuestionType.RAFAGA, resources = emptyList())),
+        )
+        val viewModel = openImmersiveQuestion(repository)
+        assertFalse(viewModel.state.value.canAttachResources())
+        assertTrue(viewModel.state.value.canEditStatementImage())
+
+        viewModel.dispatch(QuestionsIntent.RequestStatementImage)
+        viewModel.dispatch(QuestionsIntent.PickResourceFile(QuestionResourceFile(fileName = "ecg.png", mimeType = "image/png", bytes = byteArrayOf(1))))
+        viewModel.dispatch(QuestionsIntent.ConfirmAddResource)
+        advanceUntilIdle()
+        assertTrue(repository.uploadedResources.isEmpty(), "sin texto alternativo no se sube")
+
+        viewModel.dispatch(QuestionsIntent.UpdateResourceDescription("Un electrocardiograma"))
+        viewModel.dispatch(QuestionsIntent.ConfirmAddResource)
+        advanceUntilIdle()
+        val draft = repository.uploadedResources.single().second
+        assertTrue(draft.isStatementImage)
+        assertEquals("Un electrocardiograma", draft.description)
+    }
+
+    /** Petición 3: pasar a tres opciones quita la D; si era la correcta hay que elegir otra. */
+    @Test
+    fun aQuestionCanHaveThreeOptionsAndGoBackToFour() = runTest {
+        val repository = FakeQuestionsRepository(
+            listResult = AppResult.Success(listOf(listItem())),
+            detailResult = AppResult.Success(immersiveDetail().copy(options = "ABCD".mapIndexed { i, l ->
+                QuestionOption(id = "o$l", questionId = "q-1", label = "$l", content = "Texto $l", isCorrect = l == 'D', sortOrder = i)
+            })),
+        )
+        val viewModel = openImmersiveQuestion(repository)
+        viewModel.dispatch(QuestionsIntent.SetOptionCount(3))
+        advanceUntilIdle()
+        assertEquals(listOf("A", "B", "C"), viewModel.state.value.draftOptions.map { it.label })
+        assertFalse(viewModel.state.value.isDraftValid(), "la correcta era la D")
+        viewModel.dispatch(QuestionsIntent.SetCorrectOption("B"))
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.isDraftValid())
+        viewModel.dispatch(QuestionsIntent.SetOptionCount(4))
+        advanceUntilIdle()
+        assertEquals("ABCD", viewModel.state.value.draftOptions.joinToString("") { it.label })
+        assertFalse(viewModel.state.value.isDraftValid(), "la D nueva está vacía")
+    }
+
     /** Un tipo de archivo va por la ruta multipart, con el id de idempotencia. */
     @Test
     fun addingAFileResourceUploadsItWithAStableId() = runTest {

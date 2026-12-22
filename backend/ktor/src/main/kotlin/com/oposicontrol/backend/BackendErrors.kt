@@ -233,7 +233,15 @@ private val SUPABASE_DOMAIN_ERRORS = mapOf(
     ),
     "QUESTION_OPTIONS_INVALID" to DomainErrorDefinition(
         HttpStatusCode.UnprocessableEntity,
-        "La pregunta necesita exactamente cuatro opciones (A, B, C y D) y ninguna puede estar vacía.",
+        "La pregunta necesita cuatro opciones (A, B, C y D) o tres (A, B y C), y ninguna puede estar vacía.",
+    ),
+    "QUESTION_STATEMENT_IMAGE_INVALID" to DomainErrorDefinition(
+        HttpStatusCode.UnprocessableEntity,
+        "La imagen del enunciado tiene que ser una imagen y llevar un texto que la describa.",
+    ),
+    "QUESTION_OPTION_IN_USE" to DomainErrorDefinition(
+        HttpStatusCode.Conflict,
+        "Esta pregunta ya ha salido en exámenes de usuarios: no se le puede quitar la opción D. Crea una pregunta nueva con tres opciones.",
     ),
     "QUESTION_CORRECT_ANSWER_INVALID" to DomainErrorDefinition(
         HttpStatusCode.UnprocessableEntity,
@@ -300,7 +308,7 @@ private val SUPABASE_DOMAIN_ERRORS = mapOf(
     ),
     "IMPORT_ROW_INCOMPLETE" to DomainErrorDefinition(
         HttpStatusCode.UnprocessableEntity,
-        "Hay filas incompletas para su tipo (enunciado, cuatro opciones, respuesta correcta y, en razonadas " +
+        "Hay filas incompletas para su tipo (enunciado, todas sus opciones, respuesta correcta y, en razonadas " +
             "e inmersivas, explicación).",
     ),
     "IMPORT_DUPLICATES_UNRESOLVED" to DomainErrorDefinition(
@@ -332,6 +340,11 @@ private val SUPABASE_DOMAIN_ERRORS = mapOf(
         HttpStatusCode.UnprocessableEntity,
         "El examen ya tiene reservas: las preguntas principales nuevas quedarian detras de ellas. Importa primero las principales.",
     ),
+    "IMPORT_RESERVE_TARGET_INVALID" to DomainErrorDefinition(
+        HttpStatusCode.UnprocessableEntity,
+        "Una reserva indica una pregunta a la que no puede sustituir: tiene que ser una principal de este lote, no omitida, y con una sola reserva. " +
+            "Corrige «Sustituye a» en la revisión. No se ha importado nada.",
+    ),
     "IMPORT_BLOCK_CONFLICT" to DomainErrorDefinition(
         HttpStatusCode.UnprocessableEntity,
         "Una pregunta que ya esta en el examen no se mueve entre el bloque principal y las reservas con una importacion.",
@@ -342,7 +355,7 @@ private val SUPABASE_DOMAIN_ERRORS = mapOf(
     ),
     "IMPORT_OFFICIAL_RULES_INVALID" to DomainErrorDefinition(
         HttpStatusCode.UnprocessableEntity,
-        "Con este lote el examen oficial no queda valido (por ejemplo, mas anuladas que reservas con la regla de reemplazo). No se ha importado nada.",
+        "Con este lote el examen oficial no queda valido (por ejemplo, un hueco en el orden de las reservas o una pregunta de la demo anulada). No se ha importado nada.",
     ),
     "IMPORT_EXAM_NOT_FOUND" to DomainErrorDefinition(HttpStatusCode.NotFound, "El examen del lote no existe."),
     "IMPORT_EXAM_TYPE_UNKNOWN" to DomainErrorDefinition(
@@ -360,6 +373,10 @@ private val SUPABASE_DOMAIN_ERRORS = mapOf(
         HttpStatusCode.Conflict,
         "Publicar importaciones todavía no está disponible en este entorno. No se ha importado ninguna fila " +
             "y el lote queda exactamente como estaba: no es un problema del contenido.",
+    ),
+    "IMPORT_LINK_ALL_NOT_PROVISIONED" to DomainErrorDefinition(
+        HttpStatusCode.Conflict,
+        "Vincular todas a la vez todavía no está disponible en este entorno. Vincula las filas de una en una; no se ha cambiado nada.",
     ),
     // El CHECK vivo de `estado_parseo` todavía no admite `aprobada` ni `omitida` (falta
     // IM1). Sin esta traducción, aprobar una fila devolvía el 23514 crudo de Postgres,
@@ -411,11 +428,13 @@ private val SUPABASE_DOMAIN_ERRORS = mapOf(
     "FLAGS_INPUT_INVALID" to DomainErrorDefinition(HttpStatusCode.BadRequest, "Faltan datos de la pregunta (anulada y reserva son obligatorios)."),
     "FLAGS_REASON_REQUIRES_ANNULLED" to DomainErrorDefinition(HttpStatusCode.BadRequest, "El motivo de anulación solo se admite si la pregunta está anulada."),
     "FLAGS_ORDER_INVALID" to DomainErrorDefinition(HttpStatusCode.BadRequest, "El orden de reserva no es válido: solo las reservas llevan orden, de 1 al número de reservas más una."),
+    "FLAGS_TARGET_INVALID" to DomainErrorDefinition(HttpStatusCode.UnprocessableEntity, "Una reserva solo puede sustituir a una pregunta principal de este examen."),
+    "FLAGS_TARGET_TAKEN" to DomainErrorDefinition(HttpStatusCode.Conflict, "Otra reserva ya sustituye a esa pregunta. Quita primero esa asignación."),
     "EXAM_QUESTION_NOT_FOUND" to DomainErrorDefinition(HttpStatusCode.NotFound, "La pregunta no pertenece a este examen."),
     "FLAGS_RESERVE_REQUIRES_OFFICIAL_EXAM" to DomainErrorDefinition(HttpStatusCode.UnprocessableEntity, "Solo un examen oficial puede tener preguntas de reserva."),
     "FLAGS_OFFICIAL_RULES_INVALID" to DomainErrorDefinition(
         HttpStatusCode.UnprocessableEntity,
-        "Ese cambio dejaría el examen sin reservas suficientes para sustituir las anuladas. No se ha cambiado nada.",
+        "Ese cambio dejaría el examen con unas reglas de reserva no válidas (orden con huecos, reservas sin principales o una pregunta de la demo anulada). No se ha cambiado nada.",
     ),
     "GRADING_INPUT_INVALID" to DomainErrorDefinition(HttpStatusCode.BadRequest, "Faltan datos de las reglas de puntuación."),
     "GRADING_RULE_INVALID" to DomainErrorDefinition(HttpStatusCode.BadRequest, "La regla para preguntas anuladas no es válida."),

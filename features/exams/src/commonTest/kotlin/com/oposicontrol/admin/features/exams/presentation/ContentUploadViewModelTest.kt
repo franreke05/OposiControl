@@ -157,6 +157,8 @@ private class FakeContentImportRepository : ContentImportRepository {
         return AppResult.Success(item)
     }
 
+    override suspend fun linkAllDuplicates(batchId: String): AppResult<com.oposicontrol.admin.domain.model.ContentImportLinkAllResult> = error("no usado")
+
     override suspend fun publishImportBatch(batchId: String, confirmExamPublished: Boolean): AppResult<ContentImportBatch> {
         val current = gate
         publishCalls++

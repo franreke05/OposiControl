@@ -4,11 +4,15 @@ import com.oposicontrol.admin.core.common.presentation.UiAsync
 import com.oposicontrol.admin.core.ui.components.StatusTone
 import com.oposicontrol.admin.domain.model.ContentExamType
 import com.oposicontrol.admin.domain.model.ContentImportBatch
+import com.oposicontrol.admin.domain.model.ContentImportLinkAllResult
 import com.oposicontrol.admin.domain.model.ContentImportStagingItem
 import com.oposicontrol.admin.domain.model.Exam
 import com.oposicontrol.admin.domain.model.ExamStatus
+import com.oposicontrol.admin.domain.model.GradingCheckTexts
 import com.oposicontrol.admin.domain.model.RazonadoMarkup
 import com.oposicontrol.admin.domain.model.isReserve
+import com.oposicontrol.admin.domain.model.optionLetters
+import com.oposicontrol.admin.domain.model.reserveTargetsFor
 import com.oposicontrol.admin.domain.model.stagingCompletenessProblem
 
 /**
@@ -282,11 +286,14 @@ fun importRowProblem(item: ContentImportStagingItem): String? {
     return when {
         tone == ReviewFilter.IMPORTADA -> null
         serverMessage.isNotBlank() -> serverMessage
+        tone == ReviewFilter.DUPLICADA && duplicate?.differentAnswer == true && duplicate.origin.equals("banco", ignoreCase = true) ->
+            "Ya existe en el banco${duplicate.questionCode.takeIf { it.isNotBlank() }?.let { " como $it" }.orEmpty()}, pero con OTRA respuesta " +
+                "correcta: comprueba cuál es la buena. Si la vinculas, vale la del banco."
         tone == ReviewFilter.DUPLICADA && duplicate?.origin.equals("banco", ignoreCase = true) ->
             "Ya existe en el banco${duplicate?.questionCode?.takeIf { it.isNotBlank() }?.let { " como $it" }.orEmpty()}: " +
                 "omítela, vincúlala a esa pregunta o edítala."
         tone == ReviewFilter.DUPLICADA && duplicate?.origin.equals("lote", ignoreCase = true) ->
-            "El PDF trae esta pregunta dos veces: omite una de las dos."
+            "El PDF trae esta pregunta dos veces: omite una de las dos o, si el examen la repite de verdad, mantén las dos."
         tone == ReviewFilter.DUPLICADA -> "El servidor la ha marcado como posible duplicada de una pregunta que ya existe."
         tone == ReviewFilter.ADVERTENCIA -> "Aviso del análisis: apruébala u omítela antes de publicar."
         tone == ReviewFilter.OMITIDA -> "Marcada para omitir: no se publicará."
@@ -346,7 +353,15 @@ data class ImportRowActions(
     /** La pregunta con la que vincularía, para el intent. */
     val linkQuestionId: String?,
     val canUnlink: Boolean,
+    /** «Es una repetición: mantener las dos». */
+    val canKeepBoth: Boolean = false,
+    val canUndoRepeat: Boolean = false,
 )
+
+internal const val IMPORT_KEEP_BOTH_LABEL = "Es una repetición: mantener las dos"
+internal const val IMPORT_REPEAT_CHIP = "Repetida a propósito"
+internal const val IMPORT_REPEAT_NOTE =
+    "Se creará una segunda pregunta igual, independiente de la otra: si más adelante corriges una, tendrás que corregir también la otra."
 
 fun importRowActions(item: ContentImportStagingItem, batchPublished: Boolean): ImportRowActions {
     val tone = stagingTone(item)
@@ -368,7 +383,54 @@ fun importRowActions(item: ContentImportStagingItem, batchPublished: Boolean): I
         },
         linkQuestionId = if (canLink) linkTarget.questionId else null,
         canUnlink = editable && stagingIsLinked(item),
+        canKeepBoth = editable && tone == ReviewFilter.DUPLICADA && duplicate != null,
+        canUndoRepeat = editable && item.deliberateRepeat && tone != ReviewFilter.OMITIDA,
     )
+}
+
+internal const val IMPORT_RESERVE_IN_ORDER = "Por orden (la siguiente anulada libre)"
+
+internal fun importReserveChip(number: Int?, replaces: Int?): String =
+    listOfNotNull(number?.let { "Reserva $it" } ?: "Reserva", replaces?.let { "por la $it" }).joinToString(" ")
+
+/** Opciones de «Sustituye a»: por orden (clave vacía) o una principal, por su número de fila; las anuladas, primero. */
+internal fun importReserveTargetOptions(staging: List<ContentImportStagingItem>, item: ContentImportStagingItem): List<Pair<String, String>> =
+    listOf("" to IMPORT_RESERVE_IN_ORDER) + reserveTargetsFor(staging, item).map {
+        it.position.toString() to "Pregunta ${it.position}${if (it.annulled) " (anulada)" else ""}: ${it.title.trim().take(60)}"
+    }
+
+/** Pasar a tres opciones borra la D y, si era la correcta, deja la respuesta por elegir. */
+internal fun importWithOptionCount(item: ContentImportStagingItem, count: Int): ContentImportStagingItem = item.copy(
+    optionCount = count,
+    optionD = if (count == 3) "" else item.optionD,
+    correctAnswer = if (item.correctAnswer.trim().uppercase() in optionLetters(count)) item.correctAnswer else "",
+)
+
+/** Cuántas filas ofrece «Vincular todas»: duplicadas de una pregunta del banco aún sin resolver. El servidor decide la cifra final. */
+fun importLinkableDuplicates(batch: ContentImportBatch): Int =
+    if (importBatchIsPublished(batch.status)) 0 else batch.staging.count { importRowActions(it, batchPublished = false).linkLabel != null }
+
+/** El resumen de «Vincular todas»: cuántas y cuáles quedan por mirar, agrupadas por motivo. */
+fun importLinkAllSummary(result: ContentImportLinkAllResult): String {
+    val linked = when (result.linked) {
+        0 -> "No se ha vinculado ninguna fila."
+        1 -> "1 fila vinculada."
+        else -> "${result.linked} filas vinculadas."
+    }
+    if (result.skipped.isEmpty()) return linked
+    return "$linked Quedan por revisar: " + result.skipped.groupBy { it.reason }.entries.joinToString("; ") { (reason, rows) ->
+        "${importLinkSkipReason(reason)} (fila ${rows.joinToString(", ") { it.position.toString() }})"
+    } + "."
+}
+
+internal fun importLinkSkipReason(code: String): String = when (code) {
+    "CON_ERROR" -> "tiene un error"
+    "CON_ADVERTENCIA" -> "tiene un aviso que hay que mirar"
+    "ANULADA_SIN_MOTIVO" -> "anulada sin el motivo del tribunal"
+    "VARIAS_CANDIDATAS" -> "hay varias preguntas iguales en el banco"
+    "RESPUESTA_DISTINTA" -> "la respuesta correcta no es la misma"
+    "REPETIDA_EN_LOTE" -> "está repetida en el mismo fichero"
+    else -> "necesita revisión"
 }
 
 /** Lo que se lee de una fila cuando no hay enunciado. */
@@ -508,7 +570,7 @@ fun importPublishPreflight(
         if (plain != ReviewFilter.DUPLICADA) return plain
         val twin = row.duplicate?.takeIf { it.origin.equals("lote", ignoreCase = true) }
             ?.stagingOriginalId?.let(byId::get)
-        val twinGone = twin != null && stagingTone(twin) in setOf(ReviewFilter.OMITIDA, ReviewFilter.IMPORTADA)
+        val twinGone = twin != null && (twin.deliberateRepeat || stagingTone(twin) in setOf(ReviewFilter.OMITIDA, ReviewFilter.IMPORTADA))
         val decided = row.parseStatus.trim().lowercase() in setOf("ok", "aprobada")
         return if (twinGone && decided) ReviewFilter.LISTA else plain
     }
@@ -582,7 +644,7 @@ fun importPublishPreflight(
             blocker(
                 ImportPreflightKind.DUPLICATES_UNRESOLVED,
                 "${plural(duplicates, "duplicada sin resolver", "duplicadas sin resolver")}: " +
-                    "omítelas o vincúlalas a la pregunta existente.",
+                    "omítelas, vincúlalas a la pregunta existente o márcalas como repetición.",
             )
         }
 
@@ -641,7 +703,9 @@ fun importPublishPreflight(
                 ImportPreflightIssue(
                     ImportPreflightKind.RESERVES_NOTE,
                     "${plural(reserveRows, "reserva", "reservas")}: se añaden después de las principales, numeradas por el orden del fichero. " +
-                        "Solo puntúan si se anula alguna principal.",
+                        "Solo puntúan si se anula alguna principal." +
+                        (ready.count { !it.isReserve && it.annulled } - ready.count { it.isReserve && !it.annulled })
+                            .takeIf { it > 0 }?.let { " " + GradingCheckTexts.ANNULLED_WITHOUT_RESERVE_TEXT }.orEmpty(),
                     blocking = false,
                 ),
             )
@@ -799,7 +863,7 @@ data class ImportCodeEntry(val field: String, val example: String, val note: Str
 fun importCodeGuide(type: ContentExamType): List<ImportCodeEntry> {
     val base = listOf(
         ImportCodeEntry("Enunciado", "¿Cuál de las siguientes…?", "El texto de la pregunta."),
-        ImportCodeEntry("Opciones", "A, B, C y D", "Las cuatro deben tener contenido."),
+        ImportCodeEntry("Opciones", "A, B, C y D", "Las cuatro deben tener contenido. Con «OPCIONES: 3» al principio del archivo, sólo A, B y C."),
         ImportCodeEntry("Correcta", "A", "Sólo A, B, C o D."),
         ImportCodeEntry("Tema", "Texto libre", "Llega tal cual: no se resuelve contra un catálogo."),
     )

@@ -462,7 +462,7 @@ class QuestionsPresentationTest {
     fun `sin una unica correcta se dice que hay que marcarla`() {
         val ninguna = state().copy(draftOptions = options().map { it.copy(isCorrect = false) })
         assertNull(questionCorrectAnswerLabel(ninguna))
-        assertEquals("Marca cuál de las cuatro es la respuesta correcta.", questionCorrectAnswerNote(ninguna))
+        assertEquals("Marca cuál es la respuesta correcta.", questionCorrectAnswerNote(ninguna))
 
         val dos = state().copy(draftOptions = options().map { it.copy(isCorrect = it.label in listOf("A", "B")) })
         assertNull(questionCorrectAnswerLabel(dos))

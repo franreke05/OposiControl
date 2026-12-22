@@ -7,6 +7,7 @@ import com.oposicontrol.admin.domain.model.ExamType
 import com.oposicontrol.admin.domain.model.QuestionDetail
 import com.oposicontrol.admin.domain.model.QuestionResource
 import com.oposicontrol.admin.domain.model.QuestionResourceType
+import com.oposicontrol.admin.domain.model.supportResources
 import com.oposicontrol.admin.domain.model.QuestionType
 import com.oposicontrol.admin.domain.repository.QuestionActiveFilter
 
@@ -353,7 +354,7 @@ fun questionSaveBar(state: QuestionsState): QuestionSaveBar {
         QuestionSaveTone.SAVING -> if (creating) "Creando la pregunta…" else "Guardando los cambios…"
         QuestionSaveTone.ERROR -> (state.saveState as UiAsync.Error).error.message
         QuestionSaveTone.DIRTY -> when {
-            !valid -> "Revisa el enunciado, las cuatro opciones y cuál es la correcta."
+            !valid -> "Revisa el enunciado, las opciones y cuál es la correcta."
             creating -> "Esta pregunta todavía no existe. Se creará al guardar."
             else -> "Hay cambios sin guardar en esta pregunta."
         }
@@ -396,7 +397,7 @@ fun questionCorrectAnswerLabel(state: QuestionsState): String? =
 fun questionCorrectAnswerNote(state: QuestionsState): String =
     questionCorrectAnswerLabel(state)
         ?.let { "La respuesta correcta es la opción $it." }
-        ?: "Marca cuál de las cuatro es la respuesta correcta."
+        ?: "Marca cuál es la respuesta correcta."
 
 // ---------------------------------------------------------------------------
 // Explicación — por tipo
@@ -486,7 +487,7 @@ fun questionTypeLockReason(state: QuestionsState): String? {
     if (state.isCreating) return null
     if (state.knownExamLinks().isNotEmpty()) return "Con exámenes vinculados no se puede cambiar el tipo. Quítala antes de esos exámenes."
     val detail = (state.detail as? UiAsync.Success)?.value ?: return null
-    if (detail.type == QuestionType.INMERSIVA && detail.resources.isNotEmpty()) {
+    if (detail.type == QuestionType.INMERSIVA && detail.resources.supportResources().isNotEmpty()) {
         return "Una pregunta inmersiva con recursos no puede cambiar de tipo. Quita antes sus recursos."
     }
     return null
@@ -563,6 +564,10 @@ fun questionResourceFormatLabel(mimeType: String?): String? {
         else -> subtype.removePrefix("x-").uppercase()
     }
 }
+
+/** Aviso del panel mientras la app no pinte la imagen junto al enunciado. */
+const val QUESTION_STATEMENT_IMAGE_NOTICE: String =
+    "La app OposiBot todavía no la enseña junto al enunciado: no publiques preguntas que dependan de la imagen hasta que se adapte."
 
 const val QUESTION_RESOURCES_EMPTY: String = "Esta pregunta no tiene recursos vinculados."
 

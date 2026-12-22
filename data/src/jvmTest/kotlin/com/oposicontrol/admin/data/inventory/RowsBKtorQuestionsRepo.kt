@@ -32,8 +32,8 @@ internal val ROWS_B_QUESTIONS_REPO: List<CallRow> = listOf(
     CallRow(FILE, "getQuestionTags", get("$Q/{}/etiquetas")) { repo().getQuestionTags("ID0") },
     CallRow(FILE, "setQuestionTags", put("$Q/{}/etiquetas")) { repo().setQuestionTags("ID0", listOf("ID1")) },
     CallRow(FILE, "listQuestionResources", get("$Q/{}/recursos")) { repo().listQuestionResources("ID0") },
-    CallRow(FILE, "uploadQuestionResourceFile", post("$Q/{}/recursos/archivo")) {
-        repo().uploadQuestionResourceFile("ID0", "ID1", QuestionResourceDraft(kind = QuestionResourceKind.IMAGEN, title = "t"), QuestionResourceFile("a.pdf", "application/pdf", byteArrayOf(1)))
+    CallRow(FILE, "uploadQuestionResourceFile", post("$Q/{}/recursos/archivo?enunciado")) {
+        repo().uploadQuestionResourceFile("ID0", "ID1", QuestionResourceDraft(kind = QuestionResourceKind.IMAGEN, title = "t", isStatementImage = true), QuestionResourceFile("a.pdf", "application/pdf", byteArrayOf(1)))
     },
     CallRow(FILE, "updateQuestionResource", patch("$Q/{}/recursos/{}")) { repo().updateQuestionResource("ID0", "ID1", RESOURCE) },
     CallRow(FILE, "deleteQuestionResource", delete("$Q/{}/recursos/{}")) { repo().deleteQuestionResource("ID0", "ID1") },

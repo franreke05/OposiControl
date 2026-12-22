@@ -234,6 +234,7 @@ POST	/api/v1/admin/feedback/preguntas/{}/resolver	CONTROL	admin	Admin v1: feedba
 POST	/api/v1/admin/importaciones/preguntas	CONTROL	admin	Admin v1: importaciones/preguntas	OposiControl
 POST	/api/v1/admin/importaciones/preguntas/pdf	CONTROL	admin	Admin v1: importaciones/preguntas/pdf	OposiControl
 POST	/api/v1/admin/importaciones/{}/importar	CONTROL	admin	Admin v1: importaciones/{}/importar	OposiControl
+POST	/api/v1/admin/importaciones/{}/vincular-duplicadas	CONTROL	admin	Admin v1: importaciones/{}/vincular-duplicadas	OposiControl
 POST	/api/v1/admin/market/packs	CONTROL	admin	Admin v1: market/packs	OposiControl
 POST	/api/v1/admin/market/popups	CONTROL	admin	Admin v1: market/popups	OposiControl
 POST	/api/v1/admin/market/promociones	CONTROL	admin	Admin v1: market/promociones	OposiControl

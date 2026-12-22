@@ -2489,8 +2489,11 @@ begin
 
   -- ---- publication / edit validation (C-O3, C-O4); the deferred check is forced to run now
   set constraints trg_preguntas_examen_official_rules, trg_examenes_official_rules immediate;
-  assert private.official_rules_problem(pg_temp.ex(2)) is null and private.official_rules_problem(pg_temp.ex(3)) = 'REEMPLAZO_NOT_ENOUGH_RESERVES' and private.official_rules_problem(pg_temp.ex(7)) = 'RESERVE_WITHOUT_MAIN', 'validation function';
-  perform pg_temp.expect_e(format($q$update public.preguntas_examen set anulada = true, motivo_anulacion = 'x' where examen_id = %L and pregunta_id = any (%L::uuid[])$q$, pg_temp.ex(8), array[pg_temp.q(8, 1), pg_temp.q(8, 3), pg_temp.q(8, 4)]), 'OFFICIAL_RULES_INVALID');
+  assert private.official_rules_problem(pg_temp.ex(2)) is null and private.official_rules_problem(pg_temp.ex(3)) is null and 'ANNULLED_WITHOUT_RESERVE' = any (private.official_rules_warnings(pg_temp.ex(3))) and private.official_rules_problem(pg_temp.ex(7)) = 'RESERVE_WITHOUT_MAIN', 'validation function';
+  -- 20261222100000: more annulled than reserves is a warning, no longer a block (undone at once: the cases below count on the original state)
+  update public.preguntas_examen set anulada = true, motivo_anulacion = 'x' where examen_id = pg_temp.ex(8) and pregunta_id = any (array[pg_temp.q(8, 1), pg_temp.q(8, 3), pg_temp.q(8, 4)]);
+  assert 'ANNULLED_WITHOUT_RESERVE' = any (private.official_rules_warnings(pg_temp.ex(8))), 'annulled without a reserve is warned';
+  update public.preguntas_examen set anulada = false, motivo_anulacion = null where examen_id = pg_temp.ex(8) and pregunta_id = any (array[pg_temp.q(8, 1), pg_temp.q(8, 3), pg_temp.q(8, 4)]);
   update public.preguntas_examen set anulada = true, motivo_anulacion = 'x' where examen_id = pg_temp.ex(8) and pregunta_id = pg_temp.q(8, 8);   -- an annulled reserve is accepted (skipped) with a warning
   assert 'ANNULLED_RESERVE_SKIPPED' = any (private.official_rules_warnings(pg_temp.ex(8))) and private.official_rules_problem(pg_temp.ex(8)) is null and public.admin_official_rules_check(pg_temp.ex(8)) ->> 'regla' = 'REEMPLAZO_POR_RESERVA', 'warning, not a block';
   update public.configuracion_v1 set valor_integer = 2 where clave = 'max_reservas_oficiales';
@@ -3391,11 +3394,17 @@ begin
   perform pg_temp.st(6, 1, 'PRINCIPAL', 'n1'); perform pg_temp.st(6, 2, 'RESERVA', 'n2');
   perform pg_temp.expect_e(format('select public.admin_import_lote_preguntas(%L)', pg_temp.lot(6)), 'IMPORT_RESERVE_REQUIRES_OFFICIAL_EXAM');
 
-  -- ---- more annulled than reserves (the derived rule is REEMPLAZO because the lot brings a reserve): refused, nothing written
+  -- ---- more annulled than reserves: accepted with a warning since 20261222100000 (rolled back here: the next cases need exam 3 empty)
   perform pg_temp.mklot(7, 3, null);
   perform pg_temp.st(7, 1, 'PRINCIPAL', 'x1', true); perform pg_temp.st(7, 2, 'PRINCIPAL', 'x2', true); perform pg_temp.st(7, 3, 'PRINCIPAL', 'x3'); perform pg_temp.st(7, 4, 'RESERVA', 'x4');
-  perform pg_temp.expect_e(format('select public.admin_import_lote_preguntas(%L)', pg_temp.lot(7)), 'IMPORT_OFFICIAL_RULES_INVALID');
-  assert (select count(*) from public.preguntas_examen where examen_id = pg_temp.ex(3)) = 0, 'refused lot rolled back';
+  begin
+    r := public.admin_import_lote_preguntas(pg_temp.lot(7));
+    assert r -> 'avisos' ? 'ANNULLED_WITHOUT_RESERVE' and r ->> 'problema' is null, 'annulled without a reserve is warned: ' || r::text;
+    raise exception 'UNDO_LOT_7';
+  exception when raise_exception then
+    if sqlerrm <> 'UNDO_LOT_7' then raise; end if;
+  end;
+  assert (select count(*) from public.preguntas_examen where examen_id = pg_temp.ex(3)) = 0, 'lot 7 undone';
   -- an ANNULLED reserve is a warning, not a block
   perform pg_temp.mklot(8, 3, null);
   perform pg_temp.st(8, 1, 'PRINCIPAL', 'y1'); perform pg_temp.st(8, 2, 'RESERVA', 'y2', true);

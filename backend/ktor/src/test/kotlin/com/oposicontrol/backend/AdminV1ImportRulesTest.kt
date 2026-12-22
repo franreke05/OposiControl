@@ -4,6 +4,7 @@ import kotlinx.serialization.json.Json
 import java.net.http.HttpRequest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -40,6 +41,16 @@ class AdminV1ImportRulesTest {
      * vivo exige A–D o NULL, el parser dejaba `""`, y el INSERT de staging fallaba
      * DESPUÉS de haber insertado el lote.
      */
+    /** «Vincular todas» distingue los avisos por su texto DENTRO del SQL: si alguien cambia un texto aquí, esta prueba lo dice. */
+    @Test fun losAvisosQueParanVincularTodasSonLosDelParser() {
+        val sql = generateSequence(java.io.File(System.getProperty("user.dir"))) { it.parentFile }
+            .map { java.io.File(it, "supabase/migrations/20261222100200_v1_vincular_duplicadas.sql") }.first { it.isFile }.readText()
+        val patron = Regex(Regex("error_parseo ~ '([^']+)'").find(sql)!!.groupValues[1])
+        listOf(PREAMBLE_LOOKS_LIKE_QUESTION_WARNING, PAGE_MARKER_WARNING, keyKeptAsTextWarning("Estado: x"), reserveTargetNotAnnulledWarning(3))
+            .forEach { assertTrue(patron.containsMatchIn(it), it) }
+        listOf(ETIQUETA_SEPARATOR_WARNING, RAFAGA_DISCARDS_EXTRAS_WARNING).forEach { assertFalse(patron.containsMatchIn(it), it) }
+    }
+
     @Test fun unaRespuestaIlegibleViajaComoNullYNoRompeElStaging() {
         val upstream = mutableListOf<HttpRequest>()
         val gateway = gatewayWith(upstream)
@@ -298,6 +309,53 @@ class AdminV1ImportRulesTest {
         }
 
         assertEquals("STAGING_ROW_ALREADY_IMPORTED", error.errorCode)
+        assertEquals(409, error.status.value)
+    }
+
+    // -----------------------------------------------------------------
+    // Vincular todas (2026-12-22)
+    // -----------------------------------------------------------------
+
+    private fun linkAllGateway(upstream: MutableList<HttpRequest>, rpc: V1StubResponse) = AdminV1Gateway.forTesting(
+        supabaseUrl = "https://stub.supabase.test",
+        serviceRoleKey = "stub-key",
+        json = Json { ignoreUnknownKeys = true },
+        client = V1StubHttpClient({ upstream += it }) { uri ->
+            when {
+                uri.contains("/rest/v1/rpc/admin_import_lote_vincular_duplicadas") -> rpc
+                uri.contains("/rest/v1/rpc/admin_import_lote_duplicados") ->
+                    V1StubResponse(200, """[{"staging_id":"$filaId","origen":"banco","pregunta_id":"$examenId","codigo_pregunta":"PREG-1","respuesta_distinta":true}]""")
+                uri.contains("/rest/v1/lotes_importacion_preguntas") -> V1StubResponse(200, "[${loteRowJson()}]")
+                uri.contains("/rest/v1/preguntas_parseadas_staging") -> V1StubResponse(200, "[${stagingRowJson()}]")
+                else -> V1StubResponse(200, "[]")
+            }
+        },
+    )
+
+    @Test
+    fun linkingAllIsOneRpcThatReturnsTheReloadedBatchAndIsAudited() {
+        val upstream = mutableListOf<HttpRequest>()
+        val respuesta = linkAllGateway(upstream, V1StubResponse(200, """{"vinculadas":36,"saltadas":[{"posicion":1,"motivo":"RESPUESTA_DISTINTA"}]}"""))
+            .vincularDuplicadas(loteId)
+
+        assertEquals(36, respuesta.resultado.vinculadas)
+        assertEquals(listOf(AdminVincularSaltadaDto(1, "RESPUESTA_DISTINTA")), respuesta.resultado.saltadas)
+        assertTrue(respuesta.data.staging.single().duplicado!!.respuestaDistinta)
+        assertEquals(1, upstream.count { it.uri().rawPath.endsWith("/admin_import_lote_vincular_duplicadas") })
+        assertTrue(upstream.none { it.method() == "PATCH" }, "ninguna escritura por fila: ${upstream.describe()}")
+        assertEquals(1, upstream.count { readRequestBody(it).contains("lote_duplicadas_vinculadas") }, upstream.describe())
+    }
+
+    @Test
+    fun linkingNothingLeavesNoAuditAndAMissingFunctionIsAClearConflict() {
+        val upstream = mutableListOf<HttpRequest>()
+        linkAllGateway(upstream, V1StubResponse(200, """{"vinculadas":0,"saltadas":[]}""")).vincularDuplicadas(loteId)
+        assertTrue(upstream.none { readRequestBody(it).contains("lote_duplicadas_vinculadas") })
+
+        val error = assertFailsWith<BackendDomainException> {
+            linkAllGateway(mutableListOf(), V1StubResponse(404, """{"code":"PGRST202","message":"Could not find the function"}""")).vincularDuplicadas(loteId)
+        }
+        assertEquals("IMPORT_LINK_ALL_NOT_PROVISIONED", error.errorCode)
         assertEquals(409, error.status.value)
     }
 

@@ -109,6 +109,25 @@ class AdminV1QuestionResourceUploadTest {
         return out.toByteArray()
     }
 
+    /** Petición 6: la imagen del enunciado vale para una ráfaga, exige texto alternativo y se marca en la fila. */
+    @Test fun laImagenDelEnunciadoValeParaCualquierTipoYExigeTextoAlternativo() = testApplication {
+        val upstream = CopyOnWriteArrayList<HttpRequest>()
+        application { resourcesModule(gatewayWith(upstream, tipo = "rafaga")) }
+        val ruta = "/api/v1/admin/preguntas/$preguntaId/recursos/archivo?enunciado=true"
+
+        val sinTexto = client.post(ruta) { setBody(multipart("image/png", tipoRecurso = "imagen", recursoId = recursoId)) }
+        assertEquals(HttpStatusCode.UnprocessableEntity, sinTexto.status)
+        assertTrue(sinTexto.bodyAsText().contains("QUESTION_STATEMENT_IMAGE_INVALID"), sinTexto.bodyAsText())
+        val audio = client.post(ruta) { setBody(multipart("audio/mpeg", tipoRecurso = "audio", recursoId = recursoId, descripcion = "Un audio")) }
+        assertTrue(audio.bodyAsText().contains("QUESTION_STATEMENT_IMAGE_INVALID"), audio.bodyAsText())
+        assertTrue(upstream.none { it.uri().rawPath.startsWith("/storage/") }, upstream.describe())
+
+        val bien = client.post(ruta) { setBody(multipart("image/png", tipoRecurso = "imagen", recursoId = recursoId, descripcion = "Un corazón")) }
+        assertEquals(HttpStatusCode.Created, bien.status, bien.bodyAsText())
+        val cuerpo = readRequestBody(upstream.single { it.method() == "POST" && it.uri().rawPath.endsWith("/recursos_pregunta") })
+        assertTrue(cuerpo.contains("\"es_enunciado\":true") && cuerpo.contains("Un corazón"), cuerpo)
+    }
+
     /** Una pregunta de ráfaga no admite material: 422 y NI UNA llamada a Storage. */
     @Test fun unaRafagaEsUn422SinTocarStorage() = testApplication {
         val upstream = CopyOnWriteArrayList<HttpRequest>()
@@ -264,11 +283,13 @@ class AdminV1QuestionResourceUploadTest {
         recursoId: String? = null,
         fileName: String = "material",
         bytes: ByteArray = magicHeaderFor(contentType),
+        descripcion: String? = null,
     ) = MultiPartFormDataContent(
         formData {
             append("tipoRecurso", tipoRecurso)
             append("titulo", "Material")
             recursoId?.let { append("recursoId", it) }
+            descripcion?.let { append("descripcion", it) }
             append(
                 "file",
                 bytes,

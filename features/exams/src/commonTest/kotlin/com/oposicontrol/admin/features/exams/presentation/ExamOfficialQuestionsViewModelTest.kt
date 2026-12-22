@@ -187,4 +187,24 @@ class ExamOfficialQuestionsViewModelTest {
         assertEquals("—", marksLabel(q("b", 2), auto))
         assertEquals("Demo", marksLabel(q("c", 3, demo = true), EffectiveDemo("EXPLICITA", listOf("c"), 1, false)))
     }
+
+    @Test
+    fun aReserveChoosesAFreeMainQuestionAndLosesItWhenItStopsBeingAReserve() = runTest {
+        val all = arrayOf(q("a", 1), q("b", 2, annulled = true), q("c", 3), q("r1", 4, reserve = 1).copy(replacesId = "c"), q("r2", 5, reserve = 2))
+        assertEquals(listOf("b", "a"), OfficialQuestionValidator.replaceable(all[4], all.toList()).map { it.questionId }, "annulled first; c is taken")
+        assertEquals("Reserva 1 por la 3", marksLabel(all[3], all = all.toList()))
+        val repo = ExamsFakeControlRepo(official = data(*all))
+        val vm = loaded(repo)
+        vm.dispatch(OfficialQuestionsIntent.Select("r2"))
+        vm.dispatch(OfficialQuestionsIntent.SetReplaces("b"))
+        vm.dispatch(OfficialQuestionsIntent.Save)
+        advanceUntilIdle()
+        assertEquals("b", vm.state.value.current!!.questions.first { it.questionId == "r2" }.replacesId)
+        vm.dispatch(OfficialQuestionsIntent.SetReserve(false))
+        advanceUntilIdle()
+        assertEquals(null, vm.state.value.draft!!.replacesId)
+        vm.dispatch(OfficialQuestionsIntent.SetReplaces("a"))
+        advanceUntilIdle()
+        assertEquals(null, vm.state.value.draft!!.replacesId, "a main question replaces nothing")
+    }
 }

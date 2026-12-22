@@ -392,6 +392,23 @@ class CatalogRoutesTest {
     }
 
     @Test
+    fun filteringByCeutaOrMelillaIncludesTheJointExams() = testApplication {
+        application { catalogModule() }
+        val joint = "44444444-4444-4444-8444-444444444444"
+        upstream.communities = """[{"id":"$com","codigo":"ES-CE","nombre":"Ceuta"},{"id":"$joint","codigo":"ES-CE-ML","nombre":"Ceuta y Melilla"},{"id":"$espB","codigo":"ES-MD","nombre":"Madrid"}]"""
+        upstream.exams = { "[${exam(e1, comunidad = "ES-CE-ML")}]" }
+        upstream.facets = """[{"tipo_examen":"rafaga","anio":2024,"comunidades_autonomas":{"codigo":"ES-CE-ML"}}]"""
+        val body = client.getAs("/api/v1/app/examenes?comunidadId=$com&includeFacets=true").bodyAsText()
+        assertConforms("D2-01", body)
+        assertTrue(upstream.urls.any { it.contains("&comunidad_id=in.($com,$joint)") }, upstream.urls.toString())
+        val item = JsonObjectOf(body)["items"]!!.jsonArray.single().jsonObject
+        assertEquals("Ceuta y Melilla", item["comunidadNombre"]!!.jsonPrimitive.content)
+        assertEquals(listOf("ES-CE", "ES-ML"), JsonObjectOf(body)["facets"]!!.jsonObject["comunidades"]!!.jsonArray.map { it.jsonPrimitive.content })
+        client.getAs("/api/v1/app/examenes?comunidadId=$espB")
+        assertTrue(upstream.urls.any { it.contains("&comunidad_id=eq.$espB") }, "any other community filters only by itself")
+    }
+
+    @Test
     fun facetsAreReturnedOnlyOnRequestAndConform() = testApplication {
         application { catalogModule() }
         upstream.exams = { "[${exam(e1)}]" }

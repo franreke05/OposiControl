@@ -118,6 +118,21 @@ class ImportReservesWireTest {
     }
 
     @Test
+    fun `vincular todas es una sola llamada y devuelve el lote releido con lo que se salto`() = runTest {
+        val requests = mutableListOf<HttpRequestData>()
+        val body = """
+            {"data":{"id":"b1","examenId":"e1","staging":[{"id":"s1","posicion":1,"duplicado":{"origen":"banco","preguntaId":"q1","respuestaDistinta":true}}]},
+             "resultado":{"vinculadas":36,"saltadas":[{"posicion":1,"motivo":"RESPUESTA_DISTINTA"}]}}
+        """.trimIndent()
+        val r = (repo(body, requests).linkAllDuplicates("b1") as AppResult.Success).value
+        assertEquals("/api/v1/admin/importaciones/b1/vincular-duplicadas", requests.single().url.encodedPath)
+        assertEquals("POST", requests.single().method.value)
+        assertEquals(36, r.linked)
+        assertEquals(listOf(1 to "RESPUESTA_DISTINTA"), r.skipped.map { it.position to it.reason })
+        assertTrue(r.batch.staging.single().duplicate!!.differentAnswer)
+    }
+
+    @Test
     fun `una publicacion de un backend anterior no inventa reservas`() = runTest {
         val body = """{"data":{"id":"b1","examenId":"e1","staging":[]},"resultado":{"ejecutado":true,"nuevas":5}}"""
         val r = (repo(body).publishImportBatch("b1", false) as AppResult.Success).value.publishResult!!

@@ -7,6 +7,8 @@ import com.oposicontrol.admin.core.testing.TestDispatcherProvider
 import com.oposicontrol.admin.domain.model.ContentExamType
 import com.oposicontrol.admin.domain.model.ContentImportBatch
 import com.oposicontrol.admin.domain.model.ContentImportDuplicate
+import com.oposicontrol.admin.domain.model.ContentImportLinkAllResult
+import com.oposicontrol.admin.domain.model.ContentImportLinkSkipped
 import com.oposicontrol.admin.domain.model.ContentImportStagingItem
 import com.oposicontrol.admin.domain.model.Exam
 import com.oposicontrol.admin.domain.model.ExamQuestion
@@ -22,6 +24,7 @@ import com.oposicontrol.admin.domain.model.SpecialtyCapabilities
 import com.oposicontrol.admin.domain.repository.ContentImportRepository
 import com.oposicontrol.admin.domain.repository.ContentRepository
 import com.oposicontrol.admin.domain.usecase.content.GetContentImportBatchUseCase
+import com.oposicontrol.admin.domain.usecase.content.LinkAllImportDuplicatesUseCase
 import com.oposicontrol.admin.domain.usecase.content.ListContentImportBatchesUseCase
 import com.oposicontrol.admin.domain.usecase.content.ObserveAllExamsUseCase
 import com.oposicontrol.admin.domain.usecase.content.PublishContentImportBatchUseCase
@@ -85,6 +88,7 @@ class ImportViewModelTest {
             updateStagingUseCase = UpdateContentImportStagingUseCase(importRepo),
             publishBatchUseCase = PublishContentImportBatchUseCase(importRepo),
             skipStagingUseCase = SkipContentImportStagingUseCase(importRepo),
+            linkAllUseCase = LinkAllImportDuplicatesUseCase(importRepo),
         )
     }
 
@@ -489,6 +493,75 @@ class ImportViewModelTest {
     }
 
     @Test
+    fun linkAllAsksFirstThenMakesOneCallAndShowsTheReloadedBatch() = runTest {
+        val rows = (1..37).map { stagingItem("s-$it", duplicate = bankDuplicate) } + stagingItem("s-lote", duplicate = ContentImportDuplicate("lote", null, "", "s-1"))
+        val reread = batch(rows.map { if (it.id == "s-lote") it else it.copy(parseStatus = "aprobada", linkQuestionId = "q-77") })
+        val repo = FakeImportRepository(getResult = AppResult.Success(batch(rows)))
+        repo.linkAllResult = AppResult.Success(ContentImportLinkAllResult(reread, 35, listOf(ContentImportLinkSkipped(4, "RESPUESTA_DISTINTA"), ContentImportLinkSkipped(9, "RESPUESTA_DISTINTA"))))
+        val vm = buildViewModel(repo)
+        advanceUntilIdle()
+        vm.dispatch(ImportIntent.OpenBatch("b-1"))
+        advanceUntilIdle()
+        assertEquals(37, importLinkableDuplicates(batch(rows)), "la del propio lote no cuenta")
+
+        vm.dispatch(ImportIntent.LinkAllDuplicates)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.showLinkAllConfirm)
+        assertEquals(0, repo.linkAllCalls, "sin confirmar no se llama")
+
+        vm.dispatch(ImportIntent.ConfirmLinkAll)
+        advanceUntilIdle()
+        assertEquals(1, repo.linkAllCalls)
+        assertTrue(repo.updates.isEmpty(), "ninguna llamada por fila")
+        assertEquals(false, vm.state.value.showLinkAllConfirm)
+        assertEquals(reread, (vm.state.value.activeBatch as UiAsync.Success).value)
+        assertEquals("35 filas vinculadas. Quedan por revisar: la respuesta correcta no es la misma (fila 4, 9).", (vm.state.value.actionState as UiAsync.Success).value)
+    }
+
+    @Test
+    fun aFailedLinkAllKeepsTheBatchAndShowsTheError() = runTest {
+        val rows = listOf(stagingItem("s-dup", duplicate = bankDuplicate))
+        val repo = FakeImportRepository(getResult = AppResult.Success(batch(rows)))
+        repo.linkAllResult = AppResult.Failure(com.oposicontrol.admin.core.common.result.AppError.Validation("no disponible"))
+        val vm = buildViewModel(repo)
+        advanceUntilIdle()
+        vm.dispatch(ImportIntent.OpenBatch("b-1"))
+        vm.dispatch(ImportIntent.ConfirmLinkAll)
+        advanceUntilIdle()
+        assertEquals(rows, (vm.state.value.activeBatch as UiAsync.Success).value.staging)
+        assertEquals("no disponible", (vm.state.value.actionState as UiAsync.Error).error.message)
+    }
+
+    @Test
+    fun aDeliberateRepeatIsReadyAndCanBeUndone() {
+        val duplicate = stagingItem("s-1").copy(duplicate = ContentImportDuplicate(origin = "lote", stagingOriginalId = "s-0"))
+        assertTrue(importRowActions(duplicate, batchPublished = false).canKeepBoth)
+        val kept = duplicate.copy(deliberateRepeat = true)
+        assertEquals(ReviewFilter.LISTA, stagingTone(kept))
+        val actions = importRowActions(kept, batchPublished = false)
+        assertTrue(actions.canUndoRepeat && !actions.canKeepBoth)
+        assertTrue(!importRowActions(stagingItem("s-2"), batchPublished = false).canKeepBoth)
+    }
+
+    @Test
+    fun aReserveOffersTheFreeMainQuestionsWithTheAnnulledFirst() {
+        val rows = listOf(
+            stagingItem("s-1").copy(position = 1), stagingItem("s-2").copy(position = 2, annulled = true), stagingItem("s-3").copy(position = 3),
+            stagingItem("s-4", parseStatus = "omitida").copy(position = 4),
+            stagingItem("s-5").copy(position = 5, block = "RESERVA", replacesPosition = 3), stagingItem("s-6").copy(position = 6, block = "RESERVA"),
+        )
+        assertEquals(listOf("", "2", "1"), importReserveTargetOptions(rows, rows[5]).map { it.first })
+        assertEquals(listOf("", "2", "1", "3"), importReserveTargetOptions(rows, rows[4]).map { it.first }, "its own one is offered")
+        assertEquals("Reserva 1 por la 3", importReserveChip(1, 3))
+    }
+
+    @Test
+    fun aDuplicateWithAnotherCorrectAnswerSaysSo() {
+        val row = stagingItem("s-dup", duplicate = bankDuplicate.copy(differentAnswer = true))
+        assertTrue(importRowProblem(row)!!.contains("OTRA respuesta"), importRowProblem(row))
+    }
+
+    @Test
     fun aBatchDuplicateCannotBeLinked() = runTest {
         val dup = stagingItem("s-dup", duplicate = ContentImportDuplicate("lote", null, "", "s-1"))
         val repo = FakeImportRepository(getResult = AppResult.Success(batch(listOf(dup))))
@@ -613,6 +686,13 @@ private class FakeImportRepository(
         updates += item
         // Como el servidor real, la respuesta NO trae la coincidencia detectada (`duplicado`).
         return updateResult?.invoke(item) ?: AppResult.Success(item.copy(duplicate = null))
+    }
+
+    var linkAllCalls = 0
+    var linkAllResult: AppResult<ContentImportLinkAllResult>? = null
+    override suspend fun linkAllDuplicates(batchId: String): AppResult<ContentImportLinkAllResult> {
+        linkAllCalls++
+        return linkAllResult ?: error("no usado")
     }
 
     override suspend fun publishImportBatch(batchId: String, confirmExamPublished: Boolean): AppResult<ContentImportBatch> {

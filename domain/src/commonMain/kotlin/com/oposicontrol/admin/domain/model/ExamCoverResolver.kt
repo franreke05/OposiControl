@@ -57,7 +57,7 @@ object ExamCoverResolver {
     val RAZONADO_COVER = ExamCover(ExamCoverKind.RAZONADO, "cover_razonado")
     val GENERIC_COVER = ExamCover(ExamCoverKind.GENERIC, "cover_generica")
 
-    /** Código ISO 3166-2:ES → recurso del vector. Las 19 comunidades y ciudades autónomas sembradas. */
+    /** Código ISO 3166-2:ES → recurso del vector. Las 19 comunidades y ciudades autónomas sembradas y la conjunta. */
     val COMMUNITY_VECTORS: Map<String, String> = linkedMapOf(
         "ES-AN" to "vector_andalucia",
         "ES-AR" to "vector_aragon",
@@ -78,6 +78,8 @@ object ExamCoverResolver {
         "ES-RI" to "vector_la_rioja",
         "ES-CE" to "vector_ceuta",
         "ES-ML" to "vector_melilla",
+        // La entrada conjunta «Ceuta y Melilla» (no es ISO; solo la llevan los exámenes convocados para las dos).
+        "ES-CE-ML" to "vector_ceuta_melilla",
     )
 
     /**

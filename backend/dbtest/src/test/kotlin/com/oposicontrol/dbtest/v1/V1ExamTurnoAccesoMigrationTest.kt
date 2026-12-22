@@ -100,7 +100,7 @@ class V1ExamTurnoAccesoMigrationTest {
     }
 
     @Test
-    fun negativeControlWithoutTheMigrationThereIsNoRoute() = V1Db.escenario(sin = setOf(migration)) { c ->
+    fun negativeControlWithoutTheMigrationThereIsNoRoute() = V1Db.escenario(sin = setOf(migration, "20261222100400_v1_ceuta_y_melilla")) { c -> // the later migration rewrites the read on top of this column
         c.ejecutar(seed)
         assertEquals("42703", c.errorState("update public.examenes set turno_acceso = 'libre' where id = '$withRoute'"), "no column")
         assertEquals(listOf("f", "f"), c.collectionRoutes().map { it[2]?.take(1) }, "the collection read has no turno_acceso key")

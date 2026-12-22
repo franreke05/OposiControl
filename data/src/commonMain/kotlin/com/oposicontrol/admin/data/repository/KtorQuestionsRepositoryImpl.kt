@@ -294,6 +294,7 @@ class KtorQuestionsRepositoryImpl(
         val endpoint = adminV1PreguntaRecursosArchivo(questionId)
         val response = client.post(url(endpoint)) {
             adminAuthHeaders(appConfig, sessionLocalDataSource)
+            if (draft.isStatementImage) parameter("enunciado", "true")
             expectSuccess = false
             timeout {
                 requestTimeoutMillis = QUESTION_RESOURCE_UPLOAD_TIMEOUT_MILLIS
@@ -432,6 +433,7 @@ private data class QRecursoDto(
     val rutaStorage: String? = null,
     val mimeType: String? = null,
     val urlAcceso: String? = null,
+    val esEnunciado: Boolean = false,
 )
 
 /**
@@ -658,6 +660,7 @@ private fun QRecursoDto.toResource() = QuestionResource(
     // KQ4: la URL firmada del archivo, o el enlace externo. Nunca una ruta local.
     publicUrl = urlAcceso ?: urlExterna,
     mimeType = mimeType,
+    isStatementImage = esEnunciado,
     sortOrder = (posicion - 1).coerceAtLeast(0),
 )
 

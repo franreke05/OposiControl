@@ -44,6 +44,15 @@ class SupabaseV1Gateway private constructor(
             .mapNotNull { row -> row.toV1EspecialidadDto() }
     }
 
+    /** Ceuta o Melilla incluyen la entrada conjunta «Ceuta y Melilla»; cualquier otra comunidad, solo a si misma. */
+    private fun communityScope(id: String): List<String> {
+        val codes = (JOINT_COMMUNITY_MEMBERS + JOINT_COMMUNITY_CODE).joinToString(",")
+        val byCode = request(method = "GET", path = "/rest/v1/comunidades_autonomas?select=id,codigo&codigo=in.($codes)", body = null)
+            .decodeList<JsonObject>()
+            .associate { it["codigo"]?.jsonPrimitive?.contentOrNull to it["id"]?.jsonPrimitive?.contentOrNull }
+        return listOfNotNull(id, byCode[JOINT_COMMUNITY_CODE].takeIf { JOINT_COMMUNITY_MEMBERS.any { code -> byCode[code] == id } }).distinct()
+    }
+
     fun listExamenes(filters: V1ExamenesFilter): List<V1ExamenDto> {
         val path = buildString {
             append("/rest/v1/examenes?select=$V1_EXAMEN_COLUMNS")
@@ -53,7 +62,7 @@ class SupabaseV1Gateway private constructor(
             // no puede verlo.
             append(publishedByNow())
             filters.especialidadId?.let { append("&especialidad_id=eq.${it.toPostgrestValue()}") }
-            filters.comunidadId?.let { append("&comunidad_id=eq.${it.toPostgrestValue()}") }
+            filters.comunidadId?.let { append("&comunidad_id=in.(${communityScope(it).joinToString(",") { id -> id.toPostgrestValue() }})") }
             filters.tipoExamen?.let { append("&tipo_examen=eq.${it.toPostgrestValue()}") }
             filters.tipoAcceso?.let { append("&tipo_acceso=eq.${it.toPostgrestValue()}") }
             append("&order=anio.desc.nullslast,titulo.asc")

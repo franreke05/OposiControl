@@ -140,6 +140,8 @@ data class QuestionResourceForm(
     val title: String = "",
     val description: String = "",
     val file: QuestionResourceFile? = null,
+    /** El mismo formulario para la imagen del enunciado: sin tipo ni título, y con texto alternativo obligatorio. */
+    val statementImage: Boolean = false,
 )
 
 /**
@@ -158,7 +160,8 @@ fun QuestionResourceForm.withKind(next: QuestionResourceKind): QuestionResourceF
  * servidor y su mensaje es el que se enseña.
  */
 fun QuestionResourceForm.validationError(): String? = when {
-    title.isBlank() -> "El recurso necesita un título."
+    statementImage && description.isBlank() -> "Describe la imagen: es lo que oye quien no puede verla."
+    !statementImage && title.isBlank() -> "El recurso necesita un título."
     file == null -> "Elige el archivo que quieres subir."
     else -> fileSizeError()
 }
@@ -192,9 +195,10 @@ fun QuestionResourceKind.formatHint(): String = when (this) {
 /** El borrador que viaja. La posición la decide el servidor: al final de la lista. */
 fun QuestionResourceForm.toDraft(): QuestionResourceDraft = QuestionResourceDraft(
     kind = kind,
-    title = title.trim(),
+    title = if (statementImage) "Imagen del enunciado" else title.trim(),
     description = description.trim(),
     position = null,
+    isStatementImage = statementImage,
 )
 
 /**
@@ -216,7 +220,10 @@ const val QUESTION_RESOURCES_STALE_NOTE: String =
  * Si no, el control no aparece; el rechazo, si llega, lo redacta el backend.
  */
 fun QuestionsState.canAttachResources(): Boolean =
-    !isCreating && !selectedQuestionId.isNullOrBlank() && draftType == QuestionType.INMERSIVA
+    canEditStatementImage() && draftType == QuestionType.INMERSIVA
+
+/** La imagen del enunciado vale para cualquier tipo, pero la pregunta ya tiene que existir. */
+fun QuestionsState.canEditStatementImage(): Boolean = !isCreating && !selectedQuestionId.isNullOrBlank()
 
 fun defaultDraftOptions(): List<QuestionOption> = listOf("A", "B", "C", "D").mapIndexed { index, label ->
     QuestionOption(id = "", questionId = "", label = label, content = "", isCorrect = index == 0, sortOrder = index)

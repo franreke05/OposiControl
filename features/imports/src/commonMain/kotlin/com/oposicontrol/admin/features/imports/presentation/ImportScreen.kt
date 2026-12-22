@@ -105,6 +105,17 @@ internal fun ImportContent(
     if (state.showHowItWorks) {
         ImportHowItWorksDialog(onDismiss = { onIntent(ImportIntent.ToggleHowItWorks) })
     }
+    val linkableBatch = (state.activeBatch as? UiAsync.Success)?.value
+    if (state.showLinkAllConfirm && linkableBatch != null) {
+        ConfirmDialog(
+            title = "Vincular todas las duplicadas",
+            message = "${importLinkableDuplicates(linkableBatch)} filas ya existen en el banco. Se usará la pregunta que ya existe en lugar de crear otra. " +
+                "Las que tengan un error, otra respuesta correcta o alguna duda se dejan para que las mires tú. Los cambios sin guardar de la fila abierta se pierden.",
+            confirmLabel = "Vincular todas",
+            onConfirm = { onIntent(ImportIntent.ConfirmLinkAll) },
+            onDismiss = { onIntent(ImportIntent.DismissLinkAll) },
+        )
+    }
     if (state.showPublishConfirm) {
         // IM3: el examen está publicado. No se publica nada hasta que el
         // administrador lo confirme aquí; la segunda llamada viaja con su respuesta.

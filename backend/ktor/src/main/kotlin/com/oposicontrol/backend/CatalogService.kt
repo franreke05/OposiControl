@@ -279,12 +279,22 @@ internal class CatalogService(
      * V1: nombres legibles de las comunidades (codigo -> nombre), cacheados 5 min. Si la lectura falla el catalogo NO falla:
      * los nombres salen vacios (el cliente no muestra cabecera, nunca el codigo crudo) y el fallo no se cachea.
      */
-    private val namesCache = java.util.concurrent.atomic.AtomicReference<Pair<Long, Map<String, String>>?>(null)
+    private val namesCache = java.util.concurrent.atomic.AtomicReference<Pair<Long, List<CommunityNameRow>>?>(null)
 
-    internal fun communityNames(): Map<String, String> {
+    internal fun communityNames(): Map<String, String> = communities().associate { it.codigo to it.nombre }
+
+    /** Filtrar por Ceuta o por Melilla incluye los examenes convocados para las dos. Sin catalogo, el filtro queda como vino. */
+    private fun CatalogFilter.withJointCommunity(): CatalogFilter {
+        if (communityId == null) return this
+        val rows = communities()
+        if (rows.none { it.id == communityId && it.codigo in JOINT_COMMUNITY_MEMBERS }) return this
+        return copy(jointCommunityId = rows.firstOrNull { it.codigo == JOINT_COMMUNITY_CODE }?.id)
+    }
+
+    private fun communities(): List<CommunityNameRow> {
         val now = System.currentTimeMillis()
         namesCache.get()?.takeIf { now - it.first < COMMUNITY_NAMES_CACHE_MS }?.let { return it.second }
-        return runCatching { gateway.communityNames() }.getOrNull()?.also { namesCache.set(now to it) } ?: emptyMap()
+        return runCatching { gateway.communities() }.getOrNull()?.also { namesCache.set(now to it) } ?: emptyList()
     }
 
     /**
@@ -342,7 +352,7 @@ internal class CatalogService(
             val now = clock()
             val after = KeysetPosition.fromCursorKeys(query.page.after)
             val own = gateway.userSpecialty(userId.value)
-            val filter = specialtyScoped(own, query.filter) ?: return@withUpstreamIo null
+            val filter = specialtyScoped(own, query.filter)?.withJointCommunity() ?: return@withUpstreamIo null
             val rows = gateway.listPublished(filter, after, query.page.fetchLimit, now)
             ListedPage(now, own, filter, query.page.page(rows) { KeysetPosition(it.publicadoEnOrFail(), it.id).toKeys() })
         } ?: return AppExamPage(items = emptyList(), nextCursor = null, facets = null)
@@ -405,7 +415,9 @@ internal class CatalogService(
             return null
         }
         return AppExamFacets(
-            comunidades = rows.mapNotNull { it.comunidad?.codigo }.distinct().sorted(),
+            // La conjunta cuenta como sus dos ciudades: son las que se pueden elegir para filtrar.
+            comunidades = rows.mapNotNull { it.comunidad?.codigo }
+                .flatMap { if (it == JOINT_COMMUNITY_CODE) JOINT_COMMUNITY_MEMBERS else listOf(it) }.distinct().sorted(),
             anios = rows.mapNotNull { it.anio }.distinct().sortedDescending(),
             tipos = rows.mapNotNull { ExamKind.fromWireOrNull(it.tipoExamen) }.distinct().sortedBy { it.ordinal }.map { it.wire },
         )
@@ -470,7 +482,10 @@ internal class CatalogService(
         val now = clock()
         val after = KeysetPosition.fromCursorKeys(query.page.after)
         val uid = userId.value
-        val filter = specialtyScoped(gateway.userSpecialty(uid), query.filter) ?: return@withUpstreamIo MyExamsPage(items = emptyList())
+        // La funcion de COLECCION ya incluye la entrada conjunta en la base: ahi no hace falta leer las comunidades.
+        val filter = specialtyScoped(gateway.userSpecialty(uid), query.filter)
+            ?.let { if (query.view == MyExamsView.COLECCION) it else it.withJointCommunity() }
+            ?: return@withUpstreamIo MyExamsPage(items = emptyList())
         when (query.view) {
             MyExamsView.EN_CURSO -> {
                 val rows = gateway.myOpenAttempts(uid, filter, after, query.page.fetchLimit, now)

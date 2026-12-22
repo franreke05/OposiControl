@@ -18,6 +18,7 @@ import com.oposicontrol.admin.core.ui.components.AdminTableRow
 import com.oposicontrol.admin.core.ui.components.AppIcon
 import com.oposicontrol.admin.core.ui.components.AsyncStatePane
 import com.oposicontrol.admin.core.ui.components.ButtonSize
+import com.oposicontrol.admin.core.ui.components.DropdownField
 import com.oposicontrol.admin.core.ui.components.FormFeedback
 import com.oposicontrol.admin.core.ui.components.FormSection
 import com.oposicontrol.admin.core.ui.components.GhostButton
@@ -52,7 +53,7 @@ internal fun ExamOfficialQuestionsContent(state: OfficialQuestionsUiState, onInt
     FormSection(
         title = "Anuladas y reservas",
         description = "Una anulada se muestra en la app con aviso y no suma ni resta. Una reserva va tras las principales y, " +
-            "si se anula alguna principal, entra por orden en su lugar (1 anulada: la reserva 1; 2: las reservas 1 y 2…).",
+            "si se anula alguna principal, entra en su lugar: la reserva asignada a esa pregunta o, si no tiene, la siguiente por orden.",
         icon = AppIcon.WARNING,
         modifier = Modifier.testTag(OFFICIAL_QUESTIONS_TAG),
     ) {
@@ -95,7 +96,7 @@ internal fun ExamOfficialQuestionsContent(state: OfficialQuestionsUiState, onInt
                 rows = data.questions.map { q ->
                     AdminTableRow(
                         key = q.questionId,
-                        cells = listOf(q.position.toString(), q.title.ifBlank { "Sin enunciado" }, marksLabel(q, data.effectiveDemo)),
+                        cells = listOf(q.position.toString(), q.title.ifBlank { "Sin enunciado" }, marksLabel(q, data.effectiveDemo, data.questions)),
                         selected = q.questionId == state.selectedId,
                         supporting = q.annulmentReason?.takeIf { q.annulled },
                     )
@@ -143,6 +144,17 @@ internal fun ExamOfficialQuestionsContent(state: OfficialQuestionsUiState, onInt
                             supportingText = state.errors["order"] ?: "De 1 a ${OfficialQuestionValidator.ORDER_MAX}; vacío = al final. Si ya existe, las demás se desplazan.",
                             isError = state.errors.containsKey("order"),
                         )
+                        val inOrder = "Por orden (la siguiente anulada libre)"
+                        DropdownField(
+                            label = "Sustituye a",
+                            selectedLabel = data.questions.firstOrNull { it.questionId == draft.replacesId }?.let { "Pregunta ${it.position}" } ?: inOrder,
+                            options = listOf<Pair<String?, String>>(null to inOrder) + OfficialQuestionValidator.replaceable(question, data.questions).map {
+                                it.questionId to "Pregunta ${it.position}${if (it.annulled) " (anulada)" else ""}: ${it.title.take(60)}"
+                            },
+                            onSelect = { onIntent(OfficialQuestionsIntent.SetReplaces(it)) },
+                            enabled = editable,
+                            supportingText = "Si eliges una, esta reserva solo entra cuando ESA pregunta esté anulada. Los intentos ya empezados no cambian.",
+                        )
                     }
                     state.errors["demo"]?.let { WorkspaceNotice(WorkspaceNoticeTone.DANGER, it) }
                     FormFeedback(state = state.save, successText = "Marcas guardadas.")
@@ -163,9 +175,9 @@ internal fun ExamOfficialQuestionsContent(state: OfficialQuestionsUiState, onInt
     }
 }
 
-internal fun marksLabel(q: OfficialQuestion, demo: EffectiveDemo? = null): String = buildList {
+internal fun marksLabel(q: OfficialQuestion, demo: EffectiveDemo? = null, all: List<OfficialQuestion> = emptyList()): String = buildList {
     if (q.annulled) add("Anulada")
-    if (q.isReserve) add("Reserva ${q.reserveOrder ?: "?"}")
+    if (q.isReserve) add("Reserva ${q.reserveOrder ?: "?"}" + all.firstOrNull { it.questionId == q.replacesId }?.let { " por la ${it.position}" }.orEmpty())
     if (q.isDemo) add("Demo")
     if (!q.isDemo && demo?.origin == "AUTOMATICA" && q.questionId in demo.questionIds) add("Demo automática")
 }.joinToString(" · ").ifEmpty { "—" }

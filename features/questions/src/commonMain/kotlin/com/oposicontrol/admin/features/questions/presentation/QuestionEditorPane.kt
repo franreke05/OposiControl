@@ -217,7 +217,7 @@ private fun QuestionEditorSections(
     detail: QuestionDetail?,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.md)) {
-        QuestionContentSection(state, onIntent)
+        QuestionContentSection(state, onIntent, detail)
         QuestionAnswersSection(state, onIntent)
         QuestionExplanationSection(state, onIntent)
         QuestionClassificationSection(state, onIntent)
@@ -226,6 +226,7 @@ private fun QuestionEditorSections(
             // Con estado y despachador: la sección ya no es sólo una lista, escribe.
             QuestionResourcesSection(state, onIntent, detail)
         }
+        QuestionResourceDialogs(state, onIntent, detail)
     }
 }
 
@@ -234,7 +235,7 @@ private fun QuestionEditorSections(
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun QuestionContentSection(state: QuestionsState, onIntent: (QuestionsIntent) -> Unit) {
+private fun QuestionContentSection(state: QuestionsState, onIntent: (QuestionsIntent) -> Unit, detail: QuestionDetail?) {
     FormSection(
         title = "Contenido",
         description = "Cómo se sirve la pregunta y qué se lee en ella.",
@@ -266,6 +267,7 @@ private fun QuestionContentSection(state: QuestionsState, onIntent: (QuestionsIn
                 minHeight = 96.dp,
                 supportingText = "Es lo que lee quien responde.",
             )
+            QuestionStatementImageBlock(state, onIntent, detail)
         }
     }
 }

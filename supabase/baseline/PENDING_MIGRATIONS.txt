@@ -62,3 +62,11 @@
 # SOLO GATE, NO SE APLICA A MAIN (propietario 2026-11-19): 20261119100000 solo reproduce en el gate el estado de MAIN (14 tablas en solo SELECT
 # para clientes, ya cerrado alli por 20261023100000/100600). Manifiesto si14 con clase never. Sera siempre pendiente: MAIN nunca la registra.
 20261119100000_v1_client_write_revoke_baseline
+20261222100000_v1_anuladas_sin_reserva
+20261222100100_v1_duplicadas_puntuacion
+20261222100200_v1_vincular_duplicadas
+20261222100300_v1_reserva_asignada
+20261222100400_v1_ceuta_y_melilla
+20261222100500_v1_repeticion_a_proposito
+20261222100600_v1_tres_opciones
+20261222100700_v1_imagen_enunciado

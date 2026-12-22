@@ -369,6 +369,8 @@ data class OfficialQuestion(
     val isReserve: Boolean,
     val reserveOrder: Int?,
     val isDemo: Boolean,
+    /** Solo en una reserva: la principal a la que sustituye. `null` = entra por orden. */
+    val replacesId: String? = null,
 )
 
 /**
@@ -403,9 +405,11 @@ data class OfficialQuestionDraft(
     val reason: String,
     val isReserve: Boolean,
     val order: String,
+    val replacesId: String? = null,
 ) {
     companion object {
-        fun from(q: OfficialQuestion) = OfficialQuestionDraft(q.annulled, q.annulmentReason.orEmpty(), q.isReserve, q.reserveOrder?.toString().orEmpty())
+        fun from(q: OfficialQuestion) =
+            OfficialQuestionDraft(q.annulled, q.annulmentReason.orEmpty(), q.isReserve, q.reserveOrder?.toString().orEmpty(), q.replacesId)
     }
 }
 
@@ -432,6 +436,13 @@ object OfficialQuestionValidator {
         } else if (draft.order.isNotBlank()) {
             put("order", "Una pregunta principal no lleva orden de reserva.")
         }
+    }
+
+    /** Las principales que [question] puede sustituir: las que no tenga ya otra reserva, con las anuladas primero. */
+    fun replaceable(question: OfficialQuestion, all: List<OfficialQuestion>): List<OfficialQuestion> {
+        val taken = all.filter { it.isReserve && it.questionId != question.questionId }.mapNotNull { it.replacesId }.toSet()
+        return all.filter { !it.isReserve && it.questionId != question.questionId && it.questionId !in taken }
+            .sortedWith(compareBy({ !it.annulled }, { it.position }))
     }
 
     /** El siguiente orden libre para una reserva nueva: el mayor actual + 1 (la base exige 1..R sin huecos). */

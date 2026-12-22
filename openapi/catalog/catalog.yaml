@@ -1454,7 +1454,7 @@ components:
         x-pagination: NONE
         x-idempotency: NONE
         x-error-codes: [UNAUTHENTICATED, FORBIDDEN]
-        description: '19-row catalog.'
+        description: '20-row catalog: 19 communities and cities plus the joint entry "Ceuta y Melilla".'
         security:
           - bearerAuth: []
         responses:
@@ -1468,7 +1468,7 @@ components:
                   properties:
                     items:
                       type: array
-                      maxItems: 19
+                      maxItems: 20
                       items:
                         $ref: '#/components/schemas/Comunidad'
           '401':
@@ -2768,7 +2768,7 @@ components:
           type: string
         opciones:
           type: array
-          minItems: 4
+          minItems: 3
           maxItems: 4
           items:
             $ref: '#/components/schemas/OptionInput'
@@ -2799,7 +2799,7 @@ components:
           type: boolean
         opciones:
           type: array
-          minItems: 4
+          minItems: 3
           maxItems: 4
           items:
             $ref: '#/components/schemas/OptionInput'
@@ -2896,8 +2896,8 @@ components:
           type: integer
     ComunidadCodigo:
       type: string
-      description: 'ISO 3166-2:ES autonomous community or autonomous city code (DB CHECK).'
-      enum: [ES-AN, ES-AR, ES-AS, ES-CN, ES-CB, ES-CM, ES-CL, ES-CT, ES-EX, ES-GA, ES-IB, ES-RI, ES-MD, ES-MC, ES-NC, ES-PV, ES-VC, ES-CE, ES-ML]
+      description: 'ISO 3166-2:ES autonomous community or autonomous city code. ES-CE-ML (not ISO) is the joint entry "Ceuta y Melilla": exams only, never a profile community; filtering by ES-CE or ES-ML includes it.'
+      enum: [ES-AN, ES-AR, ES-AS, ES-CN, ES-CB, ES-CM, ES-CL, ES-CT, ES-EX, ES-GA, ES-IB, ES-RI, ES-MD, ES-MC, ES-NC, ES-PV, ES-VC, ES-CE, ES-ML, ES-CE-ML]
     Comunidad:
       type: object
       required: [id, codigo, nombre, slug, activa, posicion]
@@ -3147,7 +3147,7 @@ components:
           minLength: 1
         opciones:
           type: array
-          minItems: 4
+          minItems: 3
           maxItems: 4
           items:
             $ref: '#/components/schemas/OptionInput'
@@ -3202,7 +3202,7 @@ components:
           minLength: 1
         opciones:
           type: array
-          minItems: 4
+          minItems: 3
           maxItems: 4
           items:
             $ref: '#/components/schemas/OptionInput'

@@ -897,7 +897,9 @@ internal fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: Idempoten
             // su 422 sin que 50 MB hayan cruzado la red ni tocado Storage.
             post("/{id}/recursos/archivo") {
                 val id = call.requiredPath("id").validatedUuid("id")
-                withUpstreamIo { gateway.requireQuestionAcceptsResources(id) }
+                // Petición 6: `?enunciado=true` = la imagen del enunciado, que vale para cualquier tipo.
+                val enunciado = call.request.queryParameters["enunciado"] == "true"
+                withUpstreamIo { gateway.requireQuestionAcceptsResources(id, enunciado) }
                 // C2: el archivo llega a un FICHERO TEMPORAL por trozos (antes, hasta 300 MB en memoria mientras se leia el
                 // multipart). Tope = el del bucket (50 MB); el fichero se borra siempre al terminar.
                 var uploadFile: java.nio.file.Path? = null
@@ -971,6 +973,7 @@ internal fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: Idempoten
                             posicion = posicion,
                             mimeType = optimized.mimeType,
                             bytes = optimized.bytes,
+                            enunciado = enunciado,
                         )
                     }
                     call.respond(HttpStatusCode.Created, AdminRecursoResponse(saved))
@@ -1195,6 +1198,11 @@ internal fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: Idempoten
                     )
                 }
                 call.respond(respuesta)
+            }
+            // «Vincular todas» (2026-12-22): una transacción en la base, nunca una llamada por fila (75 agotarían el límite de cambios).
+            post("/{loteId}/vincular-duplicadas") {
+                val loteId = call.requiredPath("loteId").validatedUuid("loteId")
+                call.respond(withUpstreamIo { gateway.vincularDuplicadas(loteId) })
             }
         }
         route("/feedback/preguntas") {
@@ -2491,6 +2499,8 @@ data class AdminRecursoDto(
      * expira, que es exactamente el defecto que tenía el editor de Exámenes.
      */
     val urlAcceso: String? = null,
+    /** Sólo LECTURA: es la imagen del enunciado (petición 6); `descripcion` es su texto alternativo. */
+    val esEnunciado: Boolean = false,
 )
 
 /**
@@ -2810,6 +2820,7 @@ private data class AdminRecursoRow(
     val posicion: Int = 0,
     val activo: Boolean = true,
     val metadatos: JsonObject = JsonObject(emptyMap()),
+    @SerialName("es_enunciado") val esEnunciado: Boolean = false,
 )
 
 /**
@@ -2839,6 +2850,7 @@ private fun AdminRecursoRow.toDto() = AdminRecursoDto(
     urlExterna = urlExterna,
     contenidoTexto = contenidoTexto,
     posicion = posicion,
+    esEnunciado = esEnunciado,
 )
 
 // ----- Importaciones (lote + staging -> importar a tablas definitivas) -----
@@ -2900,6 +2912,18 @@ data class AdminStagingItemDto(
      * (un cliente antiguo que reemplaza la fila entera no mueve una reserva al bloque principal); cualquier otro valor es un 400.
      */
     val bloque: String? = null,
+    /**
+     * Solo en una reserva: la POSICIÓN (en este lote) de la principal a la que sustituye. En el PATCH, `null`/ausente = no se
+     * toca y `0` = quitar la asignación (la reserva vuelve a entrar por orden). Una fila que pasa a PRINCIPAL la pierde.
+     */
+    val sustituyeAPosicion: Int? = null,
+    /**
+     * «Es una repetición: mantener las dos»: la fila crea su propia pregunta aunque ya exista otra igual. En el PATCH,
+     * ausente = no se toca; vincular la fila lo quita.
+     */
+    val repetidaAProposito: Boolean? = null,
+    /** 3 (A, B y C) o 4 opciones. En el PATCH, ausente = no se toca; con 3 la opción D se borra. */
+    val numOpciones: Int? = null,
     /** FA38 (solo lectura): estructura del razonamiento con estilo (`null` = texto sin marcas). `razonamiento` es el texto FUENTE con marcas. */
     val razonamientoRico: JsonObject? = null,
 )
@@ -2917,6 +2941,8 @@ data class AdminImportDuplicadoDto(
     val preguntaId: String? = null,
     val codigoPregunta: String = "",
     val stagingOriginalId: String? = null,
+    /** El texto coincide, pero la respuesta correcta es otra: el revisor tiene que mirarla. `false` también si la base aún no lo dice. */
+    val respuestaDistinta: Boolean = false,
 )
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -3003,6 +3029,18 @@ data class AdminImportResultadoDto(
     /** FA37: avisos que no bloquean (`MORE_RESERVES_THAN_MAX`, `ANNULLED_RESERVE_SKIPPED`). */
     @EncodeDefault val avisos: List<String> = emptyList(),
 )
+
+/** Una fila que «Vincular todas» no tocó. [motivo]: CON_ERROR, CON_ADVERTENCIA, ANULADA_SIN_MOTIVO, VARIAS_CANDIDATAS, RESPUESTA_DISTINTA o REPETIDA_EN_LOTE. */
+@Serializable
+data class AdminVincularSaltadaDto(val posicion: Int, val motivo: String)
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class AdminVincularDuplicadasDto(val vinculadas: Int, @EncodeDefault val saltadas: List<AdminVincularSaltadaDto> = emptyList())
+
+/** `POST /importaciones/{loteId}/vincular-duplicadas`: el lote releído y qué hizo la llamada. */
+@Serializable
+data class AdminVincularDuplicadasResponse(val data: AdminLoteDto, val resultado: AdminVincularDuplicadasDto)
 
 /** `data` conserva la forma de [AdminLoteResponse]: un cliente que sólo lea `data` no se rompe. */
 @Serializable
@@ -3177,6 +3215,9 @@ private data class StagingRow(
     val metadatos: JsonObject = JsonObject(emptyMap()),
     /** FA37 (necesita la migracion de reservas aplicada antes que este Ktor). */
     val bloque: String = "PRINCIPAL",
+    @SerialName("sustituye_a_posicion") val sustituyeAPosicion: Int? = null,
+    @SerialName("repetida_a_proposito") val repetidaAProposito: Boolean = false,
+    @SerialName("num_opciones") val numOpciones: Int = 4,
     /** FA38: el texto tal como lo escribio el autor (con marcas) y su estructura; `razonamiento` es el texto plano que publica la RPC. */
     @SerialName("razonamiento_markup") val razonamientoMarkup: String? = null,
     @SerialName("razonamiento_rico") val razonamientoRico: JsonObject? = null,
@@ -3214,6 +3255,10 @@ private data class StagingPatch(
     val motivoAnulacion: JsonElement? = null,
     /** FA37: `null` = no se toca. */
     val bloque: String? = null,
+    /** `JsonNull` = quita la asignación; `null` = no se toca. */
+    val sustituyeAPosicion: JsonElement? = null,
+    val repetidaAProposito: Boolean? = null,
+    val numOpciones: Int? = null,
     /** FA38: `JsonNull` = borra; `null` = no se toca. */
     val razonamientoMarkup: JsonElement? = null,
     val razonamientoRico: JsonElement? = null,
@@ -3234,6 +3279,9 @@ private data class StagingPatch(
         anulada?.let { put("anulada", JsonPrimitive(it)) }
         motivoAnulacion?.let { put("motivo_anulacion", it) }
         bloque?.let { put("bloque", JsonPrimitive(it)) }
+        sustituyeAPosicion?.let { put("sustituye_a_posicion", it) }
+        repetidaAProposito?.let { put("repetida_a_proposito", JsonPrimitive(it)) }
+        numOpciones?.let { put("num_opciones", JsonPrimitive(it)) }
         razonamientoMarkup?.let { put("razonamiento_markup", it) }
         razonamientoRico?.let { put("razonamiento_rico", it) }
     }
@@ -3292,6 +3340,9 @@ private fun StagingRow.toDto() = AdminStagingItemDto(
     anulada = anulada,
     motivoAnulacion = motivoAnulacion,
     bloque = bloque,
+    sustituyeAPosicion = sustituyeAPosicion,
+    repetidaAProposito = repetidaAProposito,
+    numOpciones = numOpciones,
     razonamientoRico = razonamientoRico,
 )
 
@@ -4028,6 +4079,7 @@ private data class AdminImportDuplicadoRow(
     @SerialName("pregunta_id") val preguntaId: String? = null,
     @SerialName("codigo_pregunta") val codigoPregunta: String? = null,
     @SerialName("staging_original_id") val stagingOriginalId: String? = null,
+    @SerialName("respuesta_distinta") val respuestaDistinta: Boolean = false,
 )
 
 // ScoreRow / UsuarioIdRow / EsCorrectaRow / IniciadoEnRow existían sólo para leer
@@ -5171,7 +5223,8 @@ class AdminV1Gateway private constructor(
      * Con 50 MB de margen, comprobar después de recibir el archivo significa gastar la
      * red del administrador para responderle que no se podía.
      */
-    fun requireQuestionAcceptsResources(preguntaId: String) = requireStoredQuestionAcceptsResources(preguntaId)
+    fun requireQuestionAcceptsResources(preguntaId: String, enunciado: Boolean = false) =
+        requireStoredQuestionAcceptsResources(preguntaId, enunciado)
 
     /**
      * Impone la regla contra el tipo GUARDADO de la pregunta, leyéndolo.
@@ -5180,14 +5233,14 @@ class AdminV1Gateway private constructor(
      * ruta insertaba una fila en `recursos_pregunta` con un `pregunta_id`
      * inventado sin comprobar nada, y la clave ajena era la única red.
      */
-    private fun requireStoredQuestionAcceptsResources(preguntaId: String) {
+    private fun requireStoredQuestionAcceptsResources(preguntaId: String, enunciado: Boolean = false) {
         val tipo = request(
             "GET",
             "/rest/v1/preguntas?select=tipo_pregunta&id=eq.$preguntaId&limit=1",
             null,
         ).decodeList<AdminPreguntaTipoRow>().firstOrNull()?.tipoPregunta
             ?: throw domainError("QUESTION_NOT_FOUND")
-        requireTypeAcceptsResources(tipo)
+        if (!enunciado) requireTypeAcceptsResources(tipo)
     }
 
     /**
@@ -5288,12 +5341,15 @@ class AdminV1Gateway private constructor(
         posicion: Int?,
         mimeType: String,
         bytes: ByteArray,
+        /** La imagen del enunciado: cualquier tipo de pregunta, una por pregunta (la nueva archiva la anterior, en la base). */
+        enunciado: Boolean = false,
     ): AdminRecursoDto {
         val tipo = tipoRecurso.trim().lowercase()
+        if (enunciado && (tipo != "imagen" || descripcion.isNullOrBlank())) throw domainError("QUESTION_STATEMENT_IMAGE_INVALID")
         val mime = mimeType.substringBefore(';').trim().lowercase()
         val extension = QUESTION_RESOURCE_MIME[tipo]?.get(mime)
             ?: throw domainError("QUESTION_RESOURCE_TYPE_INVALID")
-        requireStoredQuestionAcceptsResources(preguntaId)
+        requireStoredQuestionAcceptsResources(preguntaId, enunciado)
         findRecursoRow(preguntaId, recursoId)?.let { return listOf(it).firmados().first() }
         val objectPath = "preguntas/$preguntaId/$recursoId.$extension"
         transport.storagePut(QUESTION_RESOURCES_BUCKET, objectPath, bytes, mime, upsert = true)
@@ -5311,6 +5367,7 @@ class AdminV1Gateway private constructor(
                     put("ruta_storage", JsonPrimitive(objectPath))
                     // CHECK recursos_pregunta posicion > 0.
                     put("posicion", JsonPrimitive(posicion?.takeIf { it > 0 } ?: 1))
+                    if (enunciado) put("es_enunciado", JsonPrimitive(true))
                     put(
                         "metadatos",
                         buildJsonObject {
@@ -5624,6 +5681,7 @@ class AdminV1Gateway private constructor(
                     preguntaId = fila.preguntaId,
                     codigoPregunta = fila.codigoPregunta.orEmpty(),
                     stagingOriginalId = fila.stagingOriginalId,
+                    respuestaDistinta = fila.respuestaDistinta,
                 )
             }
     }
@@ -5700,6 +5758,8 @@ class AdminV1Gateway private constructor(
                 errorParseo = listOfNotNull(p.errorParseo?.takeIf { it.isNotBlank() }, staged.problema).joinToString(" ").takeIf { it.isNotBlank() },
                 anulada = p.anulada,
                 bloque = requireKnownBloque(p.bloque),
+                numOpciones = if (p.numOpciones == 3) 3 else 4,
+                sustituyeAPosicion = p.sustituyeAPosicion?.takeIf { it > 0 && p.bloque == BLOQUE_RESERVA },
                 // Una fila `error` puede traer un motivo ilegible (sin ESTADO: ANULADA, o de mas de 500):
                 // viaja al staging SIN el, que sigue en `bloque_original` y en `error_parseo`. Romper aqui el
                 // INSERT tiraria el lote entero por la errata de una sola fila. Las demas filas son estrictas.
@@ -5800,6 +5860,9 @@ class AdminV1Gateway private constructor(
         if (parsed.codigosExamen.distinct().size > 1) {
             throw PdfImportRejectedException("El PDF declara mas de un CODIGO_EXAMEN: deja una sola cabecera.")
         }
+        if (parsed.cabecerasOpciones.distinct().let { it.size > 1 || it.any { n -> n !in setOf("3", "4") } }) {
+            throw PdfImportRejectedException("La cabecera OPCIONES solo admite 3 o 4, una vez y para todo el archivo.")
+        }
         val cabeceraPdf = parsed.codigosExamen.firstOrNull()
         if (parsed.preguntas.isEmpty() && parsed.bloquesConError.isEmpty()) {
             // Lo único que sigue siendo un rechazo total: no se reconoció NI UN
@@ -5841,6 +5904,8 @@ class AdminV1Gateway private constructor(
                     anulada = p.anulada,
                     motivoAnulacion = p.motivoAnulacion,
                     bloque = p.bloque,
+                    sustituyeAPosicion = p.sustituyeA,
+                    numOpciones = parsed.numOpciones,
                 )
             } + parsed.bloquesConError.map { b ->
                 AdminStagingItemDto(
@@ -5860,6 +5925,8 @@ class AdminV1Gateway private constructor(
                     anulada = b.anulada,
                     motivoAnulacion = b.motivoAnulacion,
                     bloque = b.bloque,
+                    sustituyeAPosicion = b.sustituyeA,
+                    numOpciones = parsed.numOpciones,
                 )
             }
             ).sortedBy { it.posicion }
@@ -5915,6 +5982,8 @@ class AdminV1Gateway private constructor(
         require(respuesta.isEmpty() || respuesta in RAFAGA_OPTION_LETTERS) {
             "La respuesta correcta tiene que ser A, B, C o D."
         }
+        require(item.numOpciones == null || item.numOpciones in 3..4) { "Una pregunta tiene 3 o 4 opciones." }
+        require(item.numOpciones != 3 || respuesta != "D") { "Con 3 opciones, la respuesta correcta tiene que ser A, B o C." }
         val vincular = item.vincularPreguntaId?.takeIf { it.isNotBlank() }?.validatedUuid("vincularPreguntaId")
         val motivoAnulacion = normalizedAnnulmentReason(item.anulada, item.motivoAnulacion)
         // Decisión 2026-10-20: el revisor no aprueba una fila anulada sin el motivo del tribunal (el parser puede traerla sin él).
@@ -5932,7 +6001,7 @@ class AdminV1Gateway private constructor(
             opcionA = item.opcionA,
             opcionB = item.opcionB,
             opcionC = item.opcionC,
-            opcionD = item.opcionD,
+            opcionD = if (item.numOpciones == 3) "" else item.opcionD,
             // Vacía = NULL, no `""`: el CHECK vivo exige A–D o NULL.
             respuestaCorrecta = respuesta.takeIf { it.isNotEmpty() }?.let { JsonPrimitive(it) } ?: JsonNull,
             razonamiento = staged.plain,
@@ -5959,6 +6028,14 @@ class AdminV1Gateway private constructor(
             motivoAnulacion = motivoAnulacion?.let { JsonPrimitive(it) } ?: JsonNull,
             // FA37: null = no se toca (un cliente antiguo no mueve una reserva al bloque principal).
             bloque = item.bloque?.let { requireKnownBloque(it) },
+            sustituyeAPosicion = when {
+                item.bloque?.trim() == BLOQUE_PRINCIPAL -> JsonNull
+                item.sustituyeAPosicion == null -> null
+                item.sustituyeAPosicion <= 0 -> JsonNull
+                else -> JsonPrimitive(item.sustituyeAPosicion)
+            },
+            numOpciones = item.numOpciones,
+            repetidaAProposito = if (vincular != null) false else item.repetidaAProposito,
         )
         val saved = request(
             "PATCH", "/rest/v1/preguntas_parseadas_staging?id=eq.$id",
@@ -5973,6 +6050,7 @@ class AdminV1Gateway private constructor(
                 put("estado", JsonPrimitive(estado))
                 put("anulada", JsonPrimitive(item.anulada))
                 put("vinculada", JsonPrimitive(vincular != null))
+                put("repetidaAProposito", JsonPrimitive(vincular == null && item.repetidaAProposito == true))
             },
         )
         return saved
@@ -6073,6 +6151,30 @@ class AdminV1Gateway private constructor(
                 etiquetasNoEncontradas = etiquetas.noEncontradas,
             ),
         )
+    }
+
+    /**
+     * «Vincular todas»: vincula en UNA transacción las filas pendientes cuyo duplicado es una única pregunta del banco.
+     * Las que necesitan a una persona vuelven en `saltadas` con su motivo. No toca anulaciones, motivos ni bloques.
+     */
+    fun vincularDuplicadas(loteId: String): AdminVincularDuplicadasResponse {
+        val body = rpcOrUnavailable(
+            "admin_import_lote_vincular_duplicadas",
+            buildJsonObject { put("p_lote_id", JsonPrimitive(loteId)) }.toString(),
+            "IMPORT_LINK_ALL_NOT_PROVISIONED",
+        )
+        val resultado = json.decodeFromString<AdminVincularDuplicadasDto>(body)
+        if (resultado.vinculadas > 0) {
+            registrarAuditoria(
+                "lote_duplicadas_vinculadas", "lotes_importacion_preguntas", loteId,
+                despues = buildJsonObject {
+                    put("vinculadas", JsonPrimitive(resultado.vinculadas))
+                    put("saltadas", JsonPrimitive(resultado.saltadas.size))
+                },
+            )
+        }
+        val lote = getLote(loteId) ?: throw domainError("IMPORT_LOTE_NOT_FOUND")
+        return AdminVincularDuplicadasResponse(lote, resultado)
     }
 
     private data class EtiquetasDelLote(val enlazadas: Int, val noEncontradas: List<String>, val fallo: Boolean = false)

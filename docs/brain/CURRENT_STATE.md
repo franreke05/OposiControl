@@ -1,5 +1,15 @@
 # Current State
 
+## Mejoras del importador, fases B y C — 2026-12-22 (rama `feature/mejoras-importador`) — `CURRENT_IMPLEMENTATION`, NO desplegado, MAIN sin tocar
+
+- Ocho migraciones PENDIENTES en orden, `20261222100000` a `20261222100700` (manifiesto `ops/deploy/v1/main-migrations-2026-12-importador.manifest`); detalle de cada una en `docs/engineering/DEPLOYMENT.md`. Cada una con ROLLBACK (en orden inverso) y VERIFY. ORDEN: migraciones -> imagen Ktor -> panel.
+- P2: más anuladas que reservas es aviso, no bloqueo. P10: duplicadas sin contar puntuación. P1: «Vincular todas». P9: `estado: febril` dentro de un texto es texto con advertencia.
+- P4: una reserva puede sustituir a una principal concreta (`SUSTITUYE_A` o panel); la asignada solo sirve para esa. P5: entrada conjunta «Ceuta y Melilla» (`ES-CE-ML`, código propio, no ISO), solo para exámenes. P8: repetición a propósito = segunda pregunta marcada, oculta para el detector.
+- P3: tres opciones (`OPCIONES: 3` o por fila); quitar la D se rechaza si la pregunta ya salió en un intento o en el reto (`QUESTION_OPTION_IN_USE`). P6: imagen de enunciado (`recursos_pregunta.es_enunciado`), una por pregunta, con texto alternativo; viaja en `recursos` con `enunciado: true`.
+- Contrato aditivo FA60 (comunidad conjunta), FA61 (`minItems` 3) y FA62 (`AttemptResource.enunciado`, `textoAlternativo`): registrar en CONTRACT_FREEZE.md del repo OposiBot, PENDING_OWNER.
+- PRODUCTO: no publicar preguntas de tres opciones ni que dependan de la imagen del enunciado hasta comprobar o adaptar OposiBot. `NOT_VERIFIED` en la app instalada.
+- `NOT_VERIFIED`: `scripts/db-pg17-gate.sh` (necesita Docker) y ensayo sobre una copia de MAIN.
+
 ## Mejoras de contenido, fase A (peticiones 7 y 0) — 2026-12-22 (rama `feature/mejoras-contenido`) — `CURRENT_IMPLEMENTATION`, NO desplegado
 
 - Petición 7 (editar respuestas daba «necesita cuatro opciones»): el panel omitía `esCorrecta=false` (Json sin `encodeDefaults`) y `preguntaCambiosFrom` lo convertía en `null`. Arreglo en los dos lados: el servidor lee el campo ausente como `false` (vale para los paneles ya instalados) y `QOpcionDto`/`AdminOpcionDto` llevan `@EncodeDefault(ALWAYS)`. Quitado `QUESTION_OPTIONS_RISK_NOTE`. SQL sin cambios.

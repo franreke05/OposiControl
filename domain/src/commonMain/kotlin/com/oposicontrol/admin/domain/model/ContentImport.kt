@@ -52,7 +52,18 @@ data class ContentImportDuplicate(
     val questionId: String? = null,
     val questionCode: String = "",
     val stagingOriginalId: String? = null,
+    /** El texto es el mismo pero la respuesta correcta es otra: hay que mirarla antes de vincular. */
+    val differentAnswer: Boolean = false,
 )
+
+/** Lo que hizo «Vincular todas»: el lote releído, cuántas filas vinculó y cuáles dejó para una persona (posición y motivo). */
+data class ContentImportLinkAllResult(
+    val batch: ContentImportBatch,
+    val linked: Int,
+    val skipped: List<ContentImportLinkSkipped>,
+)
+
+data class ContentImportLinkSkipped(val position: Int, val reason: String)
 
 data class ContentImportStagingItem(
     val id: String,
@@ -84,6 +95,12 @@ data class ContentImportStagingItem(
     val annulmentReason: String? = null,
     /** Bloque del examen oficial: [IMPORT_BLOCK_MAIN] o [IMPORT_BLOCK_RESERVE]. Editable hasta que el lote se importa. */
     val block: String = IMPORT_BLOCK_MAIN,
+    /** Solo en una reserva: la posición, en este lote, de la principal a la que sustituye. `null` = entra por orden. */
+    val replacesPosition: Int? = null,
+    /** El revisor ha decidido mantenerla aunque ya exista otra igual: creará una pregunta propia. */
+    val deliberateRepeat: Boolean = false,
+    /** 4 (A–D) o 3 (A–C, sin opción D). */
+    val optionCount: Int = 4,
     /** FA38, solo lectura: la estructura con estilo que derivó el servidor del texto fuente (`reasoning`); `null` = sin estilo. Nunca se reenvía. */
     val reasoningRich: RazonadoMarkup.Doc? = null,
 )
@@ -125,17 +142,34 @@ fun reserveOrderOf(staging: List<ContentImportStagingItem>, item: ContentImportS
 }
 
 /**
+ * Las principales que esta reserva puede sustituir: las no omitidas del lote que no tenga ya otra reserva, con las anuladas
+ * primero (son las que hacen falta). El servidor vuelve a comprobarlo al publicar.
+ */
+fun reserveTargetsFor(staging: List<ContentImportStagingItem>, item: ContentImportStagingItem): List<ContentImportStagingItem> {
+    fun skipped(it: ContentImportStagingItem) = it.parseStatus.equals("omitida", ignoreCase = true)
+    val taken = staging.filter { it.isReserve && it.id != item.id && !skipped(it) }.mapNotNull { it.replacesPosition }.toSet()
+    return staging.filter { !it.isReserve && !skipped(it) && it.position !in taken }.sortedWith(compareBy({ !it.annulled }, { it.position }))
+}
+
+/** Las letras de una pregunta de [count] opciones: siempre A, B y C, y D sólo si son cuatro. */
+fun optionLetters(count: Int): List<String> = listOf("A", "B", "C", "D").take(count)
+
+/** Aviso del panel mientras la app instalada no se haya comprobado con una pregunta de tres opciones. */
+const val THREE_OPTIONS_NOTICE: String =
+    "Pregunta de tres opciones: no la publiques hasta comprobar en la app OposiBot que se ve y se responde bien."
+
+/**
  * Lo que falta para que una fila se pueda GUARDAR o APROBAR, o `null` si está completa.
  *
- * Es la regla de completitud del cliente (título, cuatro opciones, respuesta A–D). No
+ * Es la regla de completitud del cliente (título, sus tres o cuatro opciones, respuesta). No
  * aplica a omitir: una fila en error tiene que poder descartarse tal cual está.
  */
 fun stagingCompletenessProblem(item: ContentImportStagingItem): String? = when {
     item.title.isBlank() -> "La pregunta necesita título."
-    listOf(item.optionA, item.optionB, item.optionC, item.optionD).any { it.isBlank() } ->
-        "Las cuatro opciones deben tener contenido."
-    item.correctAnswer.trim().uppercase() !in setOf("A", "B", "C", "D") ->
-        "La respuesta correcta debe ser A, B, C o D."
+    listOf(item.optionA, item.optionB, item.optionC, item.optionD).take(item.optionCount).any { it.isBlank() } ->
+        if (item.optionCount == 3) "Las tres opciones deben tener contenido." else "Las cuatro opciones deben tener contenido."
+    item.correctAnswer.trim().uppercase() !in optionLetters(item.optionCount) ->
+        if (item.optionCount == 3) "La respuesta correcta debe ser A, B o C." else "La respuesta correcta debe ser A, B, C o D."
     else -> null
 }
 

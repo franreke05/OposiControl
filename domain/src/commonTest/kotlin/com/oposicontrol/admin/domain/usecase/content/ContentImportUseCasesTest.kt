@@ -4,6 +4,7 @@ import com.oposicontrol.admin.core.common.result.AppResult
 import com.oposicontrol.admin.domain.model.ContentImportBatch
 import com.oposicontrol.admin.domain.model.ContentImportStagingItem
 import com.oposicontrol.admin.domain.model.IMPORT_ANNULMENT_REASON_MAX_LENGTH
+import com.oposicontrol.admin.domain.model.stagingCompletenessProblem
 import com.oposicontrol.admin.domain.repository.ContentImportRepository
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -17,6 +18,7 @@ class ContentImportUseCasesTest {
         override suspend fun uploadPdfToStaging(examId: String, examType: String, fileUri: String, fileName: String) = AppResult.Success(sampleBatch())
         override suspend fun updateStaging(item: ContentImportStagingItem) = AppResult.Success(item)
         override suspend fun publishImportBatch(batchId: String, confirmExamPublished: Boolean) = AppResult.Success(sampleBatch())
+        override suspend fun linkAllDuplicates(batchId: String): AppResult<com.oposicontrol.admin.domain.model.ContentImportLinkAllResult> = error("no usado")
     }
 
     @Test
@@ -54,6 +56,7 @@ class ContentImportUseCasesTest {
             return AppResult.Success(item)
         }
         override suspend fun publishImportBatch(batchId: String, confirmExamPublished: Boolean): AppResult<ContentImportBatch> = error("no usado")
+        override suspend fun linkAllDuplicates(batchId: String): AppResult<com.oposicontrol.admin.domain.model.ContentImportLinkAllResult> = error("no usado")
     }
 
     private fun emptyRow(status: String = "error") = ContentImportStagingItem(
@@ -118,6 +121,14 @@ class ContentImportUseCasesTest {
 
         assertTrue(result is AppResult.Failure)
         assertTrue(repo.updates.isEmpty())
+    }
+
+    @Test
+    fun threeOptionRowsAreCompleteWithoutD() {
+        val row = sampleBatch().staging.single().copy(optionD = "")
+        assertTrue(stagingCompletenessProblem(row) != null, "sin declararlo, falta la D")
+        assertEquals(null, stagingCompletenessProblem(row.copy(optionCount = 3)))
+        assertTrue(stagingCompletenessProblem(row.copy(optionCount = 3, correctAnswer = "D")) != null)
     }
 
     private fun sampleBatch() = ContentImportBatch(

@@ -236,11 +236,11 @@ class UpsertQuestionUseCase(
         if (question.statement.isBlank()) {
             return AppResult.Failure(AppError.Validation("La pregunta necesita enunciado."))
         }
-        if (question.options.size != 4) {
-            return AppResult.Failure(AppError.Validation("Cada pregunta debe tener exactamente 4 opciones."))
+        if (question.options.size !in 3..4) {
+            return AppResult.Failure(AppError.Validation("Cada pregunta debe tener 3 o 4 opciones."))
         }
         if (question.options.any { it.content.isBlank() }) {
-            return AppResult.Failure(AppError.Validation("Las 4 opciones deben tener contenido."))
+            return AppResult.Failure(AppError.Validation("Todas las opciones deben tener contenido."))
         }
         if (question.options.count { it.isCorrect } != 1) {
             return AppResult.Failure(AppError.Validation("Debes marcar una unica opcion correcta."))
