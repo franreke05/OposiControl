@@ -398,18 +398,6 @@ fun questionCorrectAnswerNote(state: QuestionsState): String =
         ?.let { "La respuesta correcta es la opción $it." }
         ?: "Marca cuál de las cuatro es la respuesta correcta."
 
-/**
- * Editar opciones depende de una RPC que hoy no está (P0-5).
- *
- * La UI NO se bloquea por eso: `updateQuestion(optionsChanged = false)` sí guarda
- * enunciado, tipo, explicación, fuente y estado. Lo que se dice es la verdad
- * concreta — si tocas las opciones, ese guardado puede volver rechazado — y el
- * rechazo se enseña como error, no como éxito.
- */
-const val QUESTION_OPTIONS_RISK_NOTE: String =
-    "Cambiar las opciones o la respuesta correcta depende de una operación del servidor que hoy " +
-        "puede rechazar el guardado. El resto de campos sí se guardan."
-
 // ---------------------------------------------------------------------------
 // Explicación — por tipo
 // ---------------------------------------------------------------------------

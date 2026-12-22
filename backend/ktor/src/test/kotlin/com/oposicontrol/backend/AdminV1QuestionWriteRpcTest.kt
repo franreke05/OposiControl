@@ -218,6 +218,35 @@ class AdminV1QuestionWriteRpcTest {
         assertEquals("""{"titulo":"T"}""", cambios.toString())
     }
 
+    /**
+     * Petición 7: los paneles instalados no mandan `esCorrecta` cuando es `false`
+     * (su Json no codifica defaults). Ausente = `false`; si no, la SQL veía `null`
+     * y respondía «cuatro opciones» con las cuatro presentes.
+     */
+    @Test fun unaOpcionSinEsCorrectaViajaComoFalse() {
+        val cambios = preguntaCambiosFrom(
+            Json.parseToJsonElement(
+                """{"opciones":[{"letra":"A","texto":"a"},{"letra":"B","texto":"b","esCorrecta":true},""" +
+                    """{"letra":"C","texto":"c"},{"letra":"D","texto":"d"}]}""",
+            ).jsonObject,
+        )
+
+        assertEquals(
+            """{"opciones":[{"letra":"A","texto":"a","es_correcta":false},{"letra":"B","texto":"b","es_correcta":true},""" +
+                """{"letra":"C","texto":"c","es_correcta":false},{"letra":"D","texto":"d","es_correcta":false}]}""",
+            cambios.toString(),
+        )
+    }
+
+    /** Un valor presente que no es booleano no se «arregla»: llega tal cual y la RPC lo rechaza. */
+    @Test fun unEsCorrectaQueNoEsBooleanoNoSeConvierteEnFalse() {
+        val cambios = preguntaCambiosFrom(
+            Json.parseToJsonElement("""{"opciones":[{"letra":"A","texto":"a","esCorrecta":"si"}]}""").jsonObject,
+        )
+
+        assertEquals("""{"opciones":[{"letra":"A","texto":"a","es_correcta":"si"}]}""", cambios.toString())
+    }
+
     @Test fun unasOpcionesQueNoSonListaSonUn400() {
         assertFailsWith<IllegalArgumentException> {
             preguntaCambiosFrom(Json.parseToJsonElement("""{"opciones":"A,B"}""").jsonObject)

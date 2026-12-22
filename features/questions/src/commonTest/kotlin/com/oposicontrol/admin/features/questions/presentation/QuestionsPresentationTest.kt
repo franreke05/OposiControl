@@ -475,13 +475,6 @@ class QuestionsPresentationTest {
         assertFalse(questionAnswerRows(state()).any { it.empty })
     }
 
-    /** P0-5: el aviso dice la verdad concreta y no promete que editar opciones funcione. */
-    @Test
-    fun `el aviso de opciones no promete que el guardado vaya a funcionar`() {
-        assertTrue(QUESTION_OPTIONS_RISK_NOTE.contains("puede rechazar"), QUESTION_OPTIONS_RISK_NOTE)
-        assertFalse(QUESTION_OPTIONS_RISK_NOTE.lowercase().contains("se guardarán correctamente"))
-    }
-
     // -----------------------------------------------------------------------
     // Explicación y clasificación
     // -----------------------------------------------------------------------

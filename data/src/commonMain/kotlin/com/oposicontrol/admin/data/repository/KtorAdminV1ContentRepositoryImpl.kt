@@ -1134,7 +1134,9 @@ private data class AdminOpcionDto(
     val letra: String = "",
     val texto: String = "",
     val posicion: Int = 0,
-    val esCorrecta: Boolean = false,
+    // Siempre en el cable: sin esto las incorrectas viajaban sin el campo y el
+    // servidor rechazaba la edición de respuestas (petición 7).
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val esCorrecta: Boolean = false,
 )
 
 @Serializable

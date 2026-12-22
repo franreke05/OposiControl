@@ -36,12 +36,6 @@ import com.oposicontrol.admin.core.ui.theme.Spacing
  * leen de arriba abajo como se responde. La correcta lleva TRES señales — el
  * radio marcado, el borde verde y la palabra «Correcta» — porque el color solo
  * deja fuera a quien no lo distingue.
- *
- * **Sobre el bloqueo de opciones (P0-5).** No se simula edición: los campos
- * escriben de verdad en el borrador y el guardado los manda. Lo que se dice es la
- * verdad concreta ([QUESTION_OPTIONS_RISK_NOTE]): ese camino depende de una RPC
- * que hoy puede rechazar el PATCH, y si lo rechaza se ve el error, nunca un
- * «guardado» falso.
  */
 @Composable
 internal fun QuestionAnswersSection(state: QuestionsState, onIntent: (QuestionsIntent) -> Unit) {
@@ -66,18 +60,6 @@ internal fun QuestionAnswersSection(state: QuestionsState, onIntent: (QuestionsI
                 style = MaterialTheme.typography.bodySmall,
                 color = tokens.textSecondary,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-            ) {
-                AppIconImage(AppIcon.INFO, size = 13.dp, tint = tokens.textSecondary)
-                Text(
-                    text = QUESTION_OPTIONS_RISK_NOTE,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = tokens.textSecondary,
-                )
-            }
         }
     }
 }

@@ -2777,7 +2777,10 @@ internal fun preguntaCambiosFrom(raw: JsonObject): JsonObject = buildJsonObject 
                         buildJsonObject {
                             put("letra", obj["letra"] ?: JsonNull)
                             put("texto", obj["texto"] ?: JsonNull)
-                            put("es_correcta", obj["esCorrecta"] ?: JsonNull)
+                            // Ausente = false: los paneles instalados no codifican defaults y
+                            // omiten esCorrecta en las incorrectas. Un valor no booleano llega
+                            // tal cual y lo rechaza validar_opciones_pregunta.
+                            put("es_correcta", obj["esCorrecta"] ?: JsonPrimitive(false))
                         }
                     },
                 ),
