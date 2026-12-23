@@ -64,6 +64,18 @@ class AdminControlOfficialQuestionsTest {
         assertFailsWith<BadRequestException> { OfficialQuestionFlags.parse(obj("""{"anulada":false,"esReserva":true,"ordenReserva":"1"}""")) }
     }
 
+    @Test
+    fun theReplacedQuestionTravelsOnlyWhenTheClientSendsItAndOnlyInAReserve() {
+        val old = OfficialQuestionFlags.parse(obj("""{"anulada":false,"esReserva":true}"""))
+        assertFalse(old.cambiaSustituye, "un panel anterior no toca la asignación")
+        val clear = OfficialQuestionFlags.parse(obj("""{"anulada":false,"esReserva":true,"sustituyeA":null}"""))
+        assertTrue(clear.cambiaSustituye); assertNull(clear.sustituyeA)
+        assertEquals(q2, OfficialQuestionFlags.parse(obj("""{"anulada":false,"esReserva":true,"sustituyeA":"$q2"}""")).sustituyeA)
+        assertEquals("FLAGS_TARGET_INVALID", assertFailsWith<BackendDomainException> {
+            OfficialQuestionFlags.parse(obj("""{"anulada":false,"esReserva":false,"sustituyeA":"$q2"}"""))
+        }.errorCode)
+    }
+
     private fun fake(withReserveColumns: Boolean = true, demoProvisioned: Boolean = true) = ControlFake { method, uri, _ ->
         when {
             uri.contains("/rpc/admin_exam_demo_efectiva") ->

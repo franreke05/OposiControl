@@ -58,6 +58,8 @@ class KtorSystemStatusRepositoryImplTest {
               "workerStatus":"UNKNOWN","cpuPercent":12.5,"ramPercent":41.25,
               "supabaseDiskPercent":3.5632,
               "apiLatencyMs":1800,"errors24h":0,"updatedAt":"2026-09-02T10:00:00Z",
+              "sentry":{"configurado":true,"errores":[{"titulo":"IOException","proyecto":"oposicontrol-backend","nivel":"error","veces":3}]},
+              "servidor":{"discoTotalBytes":40000000000,"discoLibreBytes":25000000000,"nucleos":4,"encendidoDesde":"2026-09-01T00:00:00Z"},
               "notInstrumented":["workerStatus","mobileCrashes24h","queueDepth"]
             }}
             """.trimIndent(),
@@ -72,6 +74,12 @@ class KtorSystemStatusRepositoryImplTest {
         assertEquals(12.5, status.cpuPercent)
         assertEquals(41.25, status.ramPercent)
         assertEquals(3.5632, status.supabaseDiskPercent)
+        assertEquals("IOException", status.sentry?.issues?.single()?.title)
+        assertEquals(3, status.sentry?.issues?.single()?.count)
+        assertEquals(40_000_000_000, status.server?.diskTotalBytes)
+        assertEquals(25_000_000_000, status.server?.diskFreeBytes)
+        assertNull(status.server?.ramTotalBytes)
+        assertEquals(Instant.parse("2026-09-01T00:00:00Z"), status.server?.bootedAt)
         assertEquals(1800L, status.apiLatencyMs)
         assertEquals(0L, status.errors24h)
         assertEquals(Instant.parse("2026-09-02T10:00:00Z"), status.updatedAt)

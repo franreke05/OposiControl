@@ -109,6 +109,25 @@ class AdminV1QuestionResourceUploadTest {
         return out.toByteArray()
     }
 
+    /** Petición 6: la imagen del enunciado vale para una ráfaga, exige texto alternativo y se marca en la fila. */
+    @Test fun laImagenDelEnunciadoValeParaCualquierTipoYExigeTextoAlternativo() = testApplication {
+        val upstream = CopyOnWriteArrayList<HttpRequest>()
+        application { resourcesModule(gatewayWith(upstream, tipo = "rafaga")) }
+        val ruta = "/api/v1/admin/preguntas/$preguntaId/recursos/archivo?enunciado=true"
+
+        val sinTexto = client.post(ruta) { setBody(multipart("image/png", tipoRecurso = "imagen", recursoId = recursoId)) }
+        assertEquals(HttpStatusCode.UnprocessableEntity, sinTexto.status)
+        assertTrue(sinTexto.bodyAsText().contains("QUESTION_STATEMENT_IMAGE_INVALID"), sinTexto.bodyAsText())
+        val audio = client.post(ruta) { setBody(multipart("audio/mpeg", tipoRecurso = "audio", recursoId = recursoId, descripcion = "Un audio")) }
+        assertTrue(audio.bodyAsText().contains("QUESTION_STATEMENT_IMAGE_INVALID"), audio.bodyAsText())
+        assertTrue(upstream.none { it.uri().rawPath.startsWith("/storage/") }, upstream.describe())
+
+        val bien = client.post(ruta) { setBody(multipart("image/png", tipoRecurso = "imagen", recursoId = recursoId, descripcion = "Un corazón")) }
+        assertEquals(HttpStatusCode.Created, bien.status, bien.bodyAsText())
+        val cuerpo = readRequestBody(upstream.single { it.method() == "POST" && it.uri().rawPath.endsWith("/recursos_pregunta") })
+        assertTrue(cuerpo.contains("\"es_enunciado\":true") && cuerpo.contains("Un corazón"), cuerpo)
+    }
+
     /** Una pregunta de ráfaga no admite material: 422 y NI UNA llamada a Storage. */
     @Test fun unaRafagaEsUn422SinTocarStorage() = testApplication {
         val upstream = CopyOnWriteArrayList<HttpRequest>()
@@ -221,6 +240,39 @@ class AdminV1QuestionResourceUploadTest {
         assertFalse(upstream.any { it.method() == "POST" && it.uri().rawPath.endsWith("/recursos_pregunta") }, upstream.describe())
     }
 
+    /** C2: el tope es el del bucket (50 MB). 50 MB + 1 byte es 413 y no toca Storage. */
+    @Test fun unArchivoDeMasDe50MbEsUn413SinTocarStorage() = testApplication {
+        val upstream = CopyOnWriteArrayList<HttpRequest>()
+        application { resourcesModule(gatewayWith(upstream, tipo = "inmersiva")) }
+        val oversized = ByteArray(51 * 1024 * 1024).also { magicHeaderFor("video/mp4").copyInto(it) }
+
+        val response = client.post("/api/v1/admin/preguntas/$preguntaId/recursos/archivo") {
+            setBody(multipart("video/mp4", tipoRecurso = "video", bytes = oversized))
+        }
+
+        assertEquals(HttpStatusCode.PayloadTooLarge, response.status, response.bodyAsText())
+        assertTrue(response.bodyAsText().contains("question_resource_too_large"), response.bodyAsText())
+        // SI-1.4: el mensaje que ensena el panel (lee `message` de los primeros 240 caracteres del cuerpo).
+        val body = response.bodyAsText()
+        val expected = "El archivo supera el máximo de 50 MB; comprímelo antes de subirlo."
+        assertTrue(body.indexOf(expected).let { it >= 0 && it + expected.length <= 240 }, body)
+        assertTrue(upstream.none { it.uri().rawPath.startsWith("/storage/") }, upstream.describe())
+    }
+
+    /** C2: un tipo admitido cuyos bytes no son de ese tipo (un ejecutable renombrado a .png) es 415 sin subir. */
+    @Test fun unosBytesQueNoSonDelTipoDeclaradoSonUn415SinSubir() = testApplication {
+        val upstream = CopyOnWriteArrayList<HttpRequest>()
+        application { resourcesModule(gatewayWith(upstream, tipo = "inmersiva")) }
+        listOf("image/png" to "imagen", "audio/mpeg" to "audio", "video/mp4" to "video").forEach { (mime, tipo) ->
+            val response = client.post("/api/v1/admin/preguntas/$preguntaId/recursos/archivo") {
+                setBody(multipart(mime, tipoRecurso = tipo, bytes = "MZ\u0090\u0000 not really media".encodeToByteArray()))
+            }
+            assertEquals(HttpStatusCode.UnsupportedMediaType, response.status, "$mime: ${response.bodyAsText()}")
+            assertTrue(response.bodyAsText().contains("upload_content_mismatch"), response.bodyAsText())
+        }
+        assertTrue(upstream.none { it.uri().rawPath.startsWith("/storage/") }, upstream.describe())
+    }
+
     // -----------------------------------------------------------------
     // Andamiaje
     // -----------------------------------------------------------------
@@ -230,12 +282,14 @@ class AdminV1QuestionResourceUploadTest {
         tipoRecurso: String,
         recursoId: String? = null,
         fileName: String = "material",
-        bytes: ByteArray = byteArrayOf(1, 2, 3),
+        bytes: ByteArray = magicHeaderFor(contentType),
+        descripcion: String? = null,
     ) = MultiPartFormDataContent(
         formData {
             append("tipoRecurso", tipoRecurso)
             append("titulo", "Material")
             recursoId?.let { append("recursoId", it) }
+            descripcion?.let { append("descripcion", it) }
             append(
                 "file",
                 bytes,

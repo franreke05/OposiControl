@@ -866,13 +866,13 @@ internal fun examCatalogQuestionsLabel(state: ExamsState, exam: Exam): String = 
  * Sin deícticos —«esta pestaña», «su pestaña»—: la tarjeta vive en el resumen, a
  * la derecha de cualquier pestaña, y «esta» no señala nada. Y prudentes con lo
  * que hoy no funciona: los recursos no se gestionan desde Recursos (sólo se
- * ven), y crear o editar preguntas todavía no funciona, así que no se promete.
+ * ven).
  */
 val examInformationLines: List<String> = listOf(
     "El tipo de examen lo limitan las capacidades de la especialidad.",
     "Los recursos pertenecen a cada pregunta, no al examen: se gestionan desde el banco de Preguntas.",
     "La portada se asigna sola según el tipo y la comunidad del examen: no se sube ni se guarda.",
-    "Las preguntas de este examen se gestionan desde el banco de Preguntas. Crear o editar preguntas todavía no funciona.",
+    "Las preguntas de este examen se gestionan desde el banco de Preguntas.",
 )
 
 // ---------------------------------------------------------------------------

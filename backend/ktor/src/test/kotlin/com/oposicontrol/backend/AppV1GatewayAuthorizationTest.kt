@@ -16,7 +16,7 @@ import kotlin.test.assertTrue
  * `AppV1Gateway.hasAdminRole` corre delante de todas las rutas `/api/v1/admin/…`.
  * Antes eran dos lecturas por el camino legacy —`Bearer` sin mirar la forma de la
  * clave, `HttpClient` propio, fallos de red sin traducir— con una caché de 30 s.
- * Ahora es una lectura con embed, por el transporte, con caché de 90 s.
+ * Ahora es una lectura con embed, por el transporte, con caché de 30 s (C4).
  */
 class AppV1GatewayAuthorizationTest {
 
@@ -76,26 +76,26 @@ class AppV1GatewayAuthorizationTest {
     }
 
     // -----------------------------------------------------------------
-    // Caché de 90 s (F-17)
+    // Caché de 30 s (C4; antes 90 s, F-17)
     // -----------------------------------------------------------------
 
     @Test
-    fun theDecisionIsCachedForNinetySecondsAndReadAgainAfterwards() {
+    fun theDecisionIsCachedForThirtySecondsAndReadAgainAfterwards() {
         val sent = CopyOnWriteArrayList<HttpRequest>()
         var now = 1_000_000L
         val gateway = gatewayWith(record = sent::add, clock = { now }) { uri -> postgrestRoles(uri) }
 
         assertTrue(gateway.hasAdminRole(adminId))
-        now += 45_000
+        now += 15_000
         assertTrue(gateway.hasAdminRole(adminId))
-        now += 44_999
+        now += 14_999
         assertTrue(gateway.hasAdminRole(adminId))
-        assertEquals(1, sent.size, "dentro del TTL no se vuelve a preguntar: el refresco de 60 s del panel paga 0 lecturas")
+        assertEquals(1, sent.size, "dentro del TTL no se vuelve a preguntar")
 
         now += 1
         assertTrue(gateway.hasAdminRole(adminId))
         assertEquals(2, sent.size, "pasado el TTL se vuelve a leer: revocar un rol tiene que surtir efecto")
-        assertEquals(90_000L, AppV1Gateway.ADMIN_ROLE_CACHE_TTL_MILLIS)
+        assertEquals(30_000L, AppV1Gateway.ADMIN_ROLE_CACHE_TTL_MILLIS)
     }
 
     @Test

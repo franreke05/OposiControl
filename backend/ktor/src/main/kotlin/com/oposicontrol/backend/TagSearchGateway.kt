@@ -46,7 +46,7 @@ class SupabaseTagSearchGateway private constructor(
     private val supabaseUrl: String,
     private val serviceRoleKey: String,
     private val json: Json,
-    private val client: HttpClient = newUpstreamHttpClient(),
+    private val client: HttpClient = sharedUpstreamHttpClient,
 ) {
     fun listTags(query: String): List<TagDto> {
         val normalized = query.trim().lowercase()

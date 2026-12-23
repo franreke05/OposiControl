@@ -44,13 +44,25 @@ internal fun Application.installBackendPrometheusMetrics(
     install(MicrometerMetrics) {
         this.registry = registry
         metricName = KTOR_HTTP_METRIC
-        distributionStatisticConfig = DistributionStatisticConfig.Builder()
-            .percentilesHistogram(true)
-            .build()
+        distributionStatisticConfig = httpLatencyDistributionConfig()
     }
     registerSupabaseUpGauge(registry)
     registerBuildInfoGauge(registry)
 }
+
+/**
+ * PS/B2: tramos fijos de latencia HTTP, en segundos. Antes `percentilesHistogram(true)` publicaba ~70 tramos por cada
+ * combinacion de ruta/metodo/estado y raspar `/metrics` costaba 1-4 s. Ocho tramos bastan para lo que se consulta:
+ * los umbrales de alert_rules.yml (p95 > 1 s y p99 > 5 s en el plano bot) caen EXACTAMENTE en un borde (1 y 5), asi que
+ * `histogram_quantile` no interpola a traves del umbral, y el resto da resolucion a la latencia normal (50 ms - 10 s).
+ */
+internal val HTTP_LATENCY_SLO_SECONDS = doubleArrayOf(0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0)
+
+/** Para un Timer, Micrometer espera los SLO en NANOSEGUNDOS en [DistributionStatisticConfig]. */
+internal fun httpLatencyDistributionConfig(): DistributionStatisticConfig = DistributionStatisticConfig.Builder()
+    .percentilesHistogram(false)
+    .serviceLevelObjectives(*HTTP_LATENCY_SLO_SECONDS.map { it * 1_000_000_000.0 }.toDoubleArray())
+    .build()
 
 /** Serie `build_info{sha="..."} 1`: siempre 1; lo que informa es su etiqueta. Convencion habitual de Prometheus para publicar una version. */
 const val BUILD_INFO_METRIC = "build_info"
@@ -100,11 +112,11 @@ private val registriesWithBuildInfo: MutableSet<PrometheusMeterRegistry> =
 const val UPSTREAM_SUPABASE_UP_METRIC = "upstream_supabase_up"
 
 /**
- * Incidente 2026-10-10: Supabase estuvo 11 horas sin responder y nadie lo vio, porque ninguna metrica lo decia. El valor se
- * calcula al raspar `/metrics` con la MISMA sonda cacheada de `/health/ready` (un HEAD sin cuerpo, como mucho uno cada
- * 30 s por replica). Registrar dos veces devuelve el mismo medidor.
+ * Incidente 2026-10-10: Supabase estuvo 11 horas sin responder y nadie lo vio, porque ninguna metrica lo decia. Ademas:
+ * PS/B2: el valor es la ULTIMA respuesta guardada de la sonda de `/health/ready` ([cachedSupabaseReadiness]); raspar
+ * `/metrics` NO sondea (si caduco, se pide una sonda en segundo plano). Registrar dos veces devuelve el mismo medidor.
  */
-internal fun registerSupabaseUpGauge(registry: PrometheusMeterRegistry, readiness: () -> String = ::checkSupabaseReadiness) {
+internal fun registerSupabaseUpGauge(registry: PrometheusMeterRegistry, readiness: () -> String = ::cachedSupabaseReadiness) {
     io.micrometer.core.instrument.Gauge.builder(UPSTREAM_SUPABASE_UP_METRIC) { if (readiness() == "UP") 1.0 else 0.0 }
         .description("1 si la ultima sonda a Supabase respondio, 0 si no")
         .register(registry)
@@ -147,7 +159,8 @@ internal fun Route.prometheusMetricsRoute(
             }
         }
         call.respondText(
-            text = registry.scrape(),
+            // PS/B2: serializar el registro es CPU (y crece con las series): fuera del hilo de Netty.
+            text = withUpstreamIo { registry.scrape() },
             contentType = ContentType.parse("text/plain; version=0.0.4; charset=utf-8"),
         )
     }
@@ -161,6 +174,18 @@ internal data class SystemMetricsSnapshot(
     val ramPercent: Double?,
     val apiLatencyMs: Long?,
     val errors24h: Long?,
+    val host: HostReading = HostReading(),
+)
+
+/** El VPS segun Node Exporter. Cada campo falla por separado: `null` = sin lectura. */
+internal data class HostReading(
+    val diskTotalBytes: Long? = null,
+    val diskFreeBytes: Long? = null,
+    val ramTotalBytes: Long? = null,
+    val ramFreeBytes: Long? = null,
+    val cores: Long? = null,
+    val load5m: Double? = null,
+    val bootEpochSeconds: Double? = null,
 )
 
 /**
@@ -310,12 +335,20 @@ internal class PrometheusSystemMetricsGateway(
         fetchAsync(promql).thenApply { body -> body?.let { parsePrometheusVector(it, json) } }
 
     override fun snapshot(): SystemMetricsSnapshot {
-        // Las cuatro consultas salen a la vez: si Prometheus no responde, el
-        // endpoint administrativo espera un único timeout, no cuatro seguidos.
+        // Todas las consultas salen a la vez: si Prometheus no responde, el
+        // endpoint administrativo espera un único timeout, no uno por consulta.
         val cpu = queryAsync(CPU_QUERY)
         val ram = queryAsync(RAM_QUERY)
         val latency = queryAsync(API_LATENCY_QUERY)
         val errors = queryAsync(ERRORS_24H_QUERY)
+        val diskTotal = queryAsync(HOST_DISK_TOTAL_QUERY)
+        val diskFree = queryAsync(HOST_DISK_FREE_QUERY)
+        val ramTotal = queryAsync(HOST_RAM_TOTAL_QUERY)
+        val ramFree = queryAsync(HOST_RAM_FREE_QUERY)
+        val cores = queryAsync(HOST_CORES_QUERY)
+        val load = queryAsync(HOST_LOAD_QUERY)
+        val boot = queryAsync(HOST_BOOT_QUERY)
+        fun CompletableFuture<Double?>.count(): Long? = join().finiteOrNull()?.takeIf { it >= 0.0 }?.roundToLong()
         // Cada valor pasa por finiteOrNull() antes de cualquier otra operación:
         // NaN/±Infinity nunca deben llegar a coerceIn/roundToLong, que los
         // dejarían pasar (coerceIn) o los convertirían en un Long inventado
@@ -325,6 +358,15 @@ internal class PrometheusSystemMetricsGateway(
             ramPercent = ram.join().finiteOrNull()?.coerceIn(0.0, 100.0),
             apiLatencyMs = latency.join().finiteOrNull()?.takeIf { it >= 0.0 }?.times(1_000)?.roundToLong(),
             errors24h = errors.join().finiteOrNull()?.takeIf { it >= 0.0 }?.roundToLong(),
+            host = HostReading(
+                diskTotalBytes = diskTotal.count(),
+                diskFreeBytes = diskFree.count(),
+                ramTotalBytes = ramTotal.count(),
+                ramFreeBytes = ramFree.count(),
+                cores = cores.count()?.takeIf { it > 0 },
+                load5m = load.join().finiteOrNull()?.takeIf { it >= 0.0 },
+                bootEpochSeconds = boot.join().finiteOrNull()?.takeIf { it > 0.0 },
+            ),
         )
     }
 
@@ -669,6 +711,15 @@ internal const val CPU_QUERY =
     "100 - (avg(rate(node_cpu_seconds_total{mode=\"idle\"}[5m])) * 100)"
 internal const val RAM_QUERY =
     "100 * (1 - (sum(node_memory_MemAvailable_bytes) / sum(node_memory_MemTotal_bytes)))"
+// El VPS (job `node`, host-exporters.yml). `max` porque el mismo disco puede salir montado mas de una vez.
+private const val HOST_ROOT = "{mountpoint=\"/\",fstype!~\"tmpfs|overlay|squashfs\"}"
+internal const val HOST_DISK_TOTAL_QUERY = "max($NODE_FILESYSTEM_SIZE_BYTES$HOST_ROOT)"
+internal const val HOST_DISK_FREE_QUERY = "max($NODE_FILESYSTEM_AVAIL_BYTES$HOST_ROOT)"
+internal const val HOST_RAM_TOTAL_QUERY = "max(node_memory_MemTotal_bytes)"
+internal const val HOST_RAM_FREE_QUERY = "max(node_memory_MemAvailable_bytes)"
+internal const val HOST_CORES_QUERY = "count(count by (cpu) (node_cpu_seconds_total))"
+internal const val HOST_LOAD_QUERY = "max(node_load5)"
+internal const val HOST_BOOT_QUERY = "max(node_boot_time_seconds)"
 internal const val API_LATENCY_QUERY =
     "histogram_quantile(0.95, sum by (le) (rate(ktor_http_server_requests_seconds_bucket{route!=\"/metrics\"}[5m])))"
 // ---------- Replicas, alertas y trafico de Supabase ----------

@@ -70,7 +70,8 @@ internal interface AvatarStorage {
 internal class TransportAvatarStorage(private val transport: SupabaseRequestTransport) : AvatarStorage {
     override fun put(objectPath: String, bytes: ByteArray, contentType: String) {
         transport.storageEnsureBucket(AvatarPaths.BUCKET, public = false)   // privado: solo URLs firmadas, como el foro
-        transport.storagePut(AvatarPaths.BUCKET, objectPath, bytes, contentType, upsert = true)
+        // PS/B8: ruta de contenido (sha256): los mismos bytes, la misma ruta; nunca cambia lo que hay detras.
+        transport.storagePut(AvatarPaths.BUCKET, objectPath, bytes, contentType, upsert = true, cacheControl = IMMUTABLE_OBJECT_CACHE_CONTROL)
     }
 
     override fun delete(objectPath: String): Boolean = transport.storageDelete(AvatarPaths.BUCKET, objectPath)

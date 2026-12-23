@@ -190,10 +190,20 @@ class AdminV1FoundationRoutesTest {
     // F-05 · Importación de PDF: sólo un rechazo del PDF es 422
     // -----------------------------------------------------------------
 
-    /** Un archivo que no es un PDF: 422 con un mensaje escrito para el administrador. */
+    /** C2: un archivo que no empieza por `%PDF-` es 415 sin llegar a PDFBox ni a Supabase. */
+    @Test
+    fun aFileThatIsNotAPdfIsA415BeforeAnything() = routesApp { upstream ->
+        val response = postPdf(bytes = "esto no es un pdf".encodeToByteArray())
+
+        assertEquals(HttpStatusCode.UnsupportedMediaType, response.status, response.bodyAsText())
+        assertTrue(response.bodyAsText().contains("upload_content_mismatch"), response.bodyAsText())
+        assertTrue(upstream.isEmpty(), "no se toca Supabase")
+    }
+
+    /** Un PDF con cabecera pero dañado: 422 con un mensaje escrito para el administrador. */
     @Test
     fun anUnreadablePdfIsA422WithAHumanMessageAndNothingFromPdfBox() = routesApp { _ ->
-        val response = postPdf(bytes = "esto no es un pdf".encodeToByteArray())
+        val response = postPdf(bytes = "%PDF-1.4\nesto no es un pdf".encodeToByteArray())
 
         assertEquals(HttpStatusCode.UnprocessableEntity, response.status)
         val body = response.bodyAsText()
@@ -222,7 +232,7 @@ class AdminV1FoundationRoutesTest {
             }
         },
     ) { _ ->
-        val response = postPdf(bytes = "esto no es un pdf".encodeToByteArray())
+        val response = postPdf(bytes = "%PDF-1.4\nesto no es un pdf".encodeToByteArray())
 
         assertEquals(HttpStatusCode.BadGateway, response.status)
         val body = response.bodyAsText()
@@ -240,14 +250,14 @@ class AdminV1FoundationRoutesTest {
     fun aPdfOfExactlyTheLimitIsReadAndOneByteMoreIsRejected() = routesApp { _ ->
         val limit = 20 * 1024 * 1024
 
-        val atLimit = postPdf(bytes = ByteArray(limit))
+        val atLimit = postPdf(bytes = ByteArray(limit).also { "%PDF-".encodeToByteArray().copyInto(it) })
         assertEquals(
             HttpStatusCode.UnprocessableEntity,
             atLimit.status,
             "20 MB justos se aceptan y llegan al lector de PDF: ${atLimit.bodyAsText()}",
         )
 
-        val overLimit = postPdf(bytes = ByteArray(limit + 1))
+        val overLimit = postPdf(bytes = ByteArray(limit + 1).also { "%PDF-".encodeToByteArray().copyInto(it) })
         assertEquals(HttpStatusCode.BadRequest, overLimit.status)
         assertTrue(overLimit.bodyAsText().contains("20 MB"), "el rechazo por tamaño dice el límite")
     }

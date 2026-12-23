@@ -77,8 +77,8 @@ internal fun Route.appNewsRoutes(runtime: AppNewsRuntime?) {
             val identity = rt.resolver.activeIdentity(call) { userId -> rt.limit(userId) }
             val page = parseAppNewsQuery(call.request.queryParameters)
             val result = rt.service.list(identity.userId, page)
-            call.response.header(HttpHeaders.CacheControl, "private, no-store")
-            call.respond(result)
+            // PS/B8 (FA59, D4-18): private, max-age=60 + ETag de contenido (304 si no cambio). El detalle D4-27 sigue no-store.
+            call.respondWithContentEtag(result, PRIVATE_MAX_AGE_60)
         }
         get("/{noticiaId}") {
             val rt = runtime ?: throw CanonicalErrorCode.INTERNAL.exception()

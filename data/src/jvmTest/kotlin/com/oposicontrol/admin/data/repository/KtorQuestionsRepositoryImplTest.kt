@@ -29,6 +29,7 @@ import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.ByteReadChannel
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -190,6 +191,38 @@ class KtorQuestionsRepositoryImplTest {
         }
         assertEquals("\"razonada\"", body["tipoPregunta"]?.toString())
         assertNull(body["opciones"], "sin tocar las opciones no se mandan: $body")
+    }
+
+    /**
+     * Petición 7: al editar opciones, las cuatro llevan `esCorrecta` explícito.
+     * Mutación: quitar `@EncodeDefault` de `QOpcionDto.esCorrecta` pone esto en rojo.
+     */
+    @Test
+    fun editedOptionsAlwaysCarryEsCorrectaExplicitly() = runTest {
+        val seen = mutableListOf<HttpRequestData>()
+        val repository = repository(seen) { DETALLE }
+
+        assertIsSuccess(
+            repository.updateQuestion(
+                questionId = "P-1",
+                draft = QuestionDraft(
+                    statement = "Enunciado",
+                    type = QuestionType.RAZONADA,
+                    options = listOf("A", "B", "C", "D").mapIndexed { index, label ->
+                        QuestionOption(id = "", questionId = "P-1", label = label, content = "Opción $label", isCorrect = index == 2, sortOrder = index)
+                    },
+                    explanation = "Porque sí.",
+                    source = "",
+                    active = true,
+                    difficulty = "",
+                ),
+                optionsChanged = true,
+            ),
+        )
+
+        val body = Json.parseToJsonElement((seen.single { it.method.value == "PATCH" }.body as TextContent).text).jsonObject
+        val flags = body["opciones"]!!.jsonArray.map { it.jsonObject["esCorrecta"]?.toString() }
+        assertEquals(listOf("false", "false", "true", "false"), flags, "cada opción lleva esCorrecta: $body")
     }
 
     /**

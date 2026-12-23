@@ -30,6 +30,9 @@ sealed interface OfficialQuestionsIntent {
     data class SetReason(val text: String) : OfficialQuestionsIntent
     data class SetReserve(val on: Boolean) : OfficialQuestionsIntent
     data class SetOrder(val text: String) : OfficialQuestionsIntent
+
+    /** `null` = sin asignar: la reserva entra por orden. */
+    data class SetReplaces(val questionId: String?) : OfficialQuestionsIntent
     data object Save : OfficialQuestionsIntent
 }
 
@@ -64,8 +67,9 @@ class ExamOfficialQuestionsViewModel(
             is OfficialQuestionsIntent.SetReason -> edit { it.copy(reason = intent.text) }
             is OfficialQuestionsIntent.SetReserve -> {
                 val next = currentState().current?.questions?.let { OfficialQuestionValidator.nextOrder(it) } ?: 1
-                edit { it.copy(isReserve = intent.on, order = if (intent.on) it.order.ifBlank { next.toString() } else "") }
+                edit { it.copy(isReserve = intent.on, order = if (intent.on) it.order.ifBlank { next.toString() } else "", replacesId = it.replacesId.takeIf { _ -> intent.on }) }
             }
+            is OfficialQuestionsIntent.SetReplaces -> edit { if (it.isReserve) it.copy(replacesId = intent.questionId) else it }
             is OfficialQuestionsIntent.SetOrder -> edit { if (it.isReserve) it.copy(order = intent.text) else it }
             OfficialQuestionsIntent.Save -> save()
         }

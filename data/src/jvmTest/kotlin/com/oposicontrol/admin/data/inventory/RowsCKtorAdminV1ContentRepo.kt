@@ -154,6 +154,9 @@ internal val ROWS_C_ADMIN_V1_CONTENT_REPO: List<CallRow> = listOf(
     CallRow(FILE, "publishImportBatch", post("$IMP/{}/importar")) {
         withRepo { it.publishImportBatch("ID0", confirmExamPublished = true) }
     },
+    CallRow(FILE, "linkAllDuplicates", post("$IMP/{}/vincular-duplicadas")) {
+        withRepo { it.linkAllDuplicates("ID0") }
+    },
     CallRow(FILE, "unlinkQuestionFromExam", listOf(delete("$EXA/{}/preguntas/{}"), get("$EXA/{}/preguntas"))) {
         withRepo { it.unlinkQuestionFromExam("ID0", "ID1") }
     },

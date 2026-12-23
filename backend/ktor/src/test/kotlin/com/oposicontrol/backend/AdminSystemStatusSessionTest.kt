@@ -15,6 +15,7 @@ import io.ktor.server.auth.bearer
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import java.net.http.HttpRequest
 import java.util.concurrent.CopyOnWriteArrayList
@@ -54,8 +55,8 @@ class AdminSystemStatusSessionTest {
                     """[{"id":"$roleSuper","codigo":" SuperAdmin ","nombre":"Superadmin"},{"id":"$roleAdmin","codigo":"admin","nombre":"Admin"}]""",
                 )
                 "/rest/v1/roles_usuario" in uri -> when (uri.substringAfter("usuario_id=eq.").substringBefore('&')) {
-                    superActor -> V1StubResponse(200, """[{"rol_id":"$roleSuper"},{"rol_id":"$roleAdmin"}]""")
-                    adminActor -> V1StubResponse(200, """[{"rol_id":"$roleAdmin"}]""")
+                    superActor -> V1StubResponse(200, """[{"roles_app":{"codigo":" SuperAdmin "}},{"roles_app":{"codigo":"admin"}}]""")
+                    adminActor -> V1StubResponse(200, """[{"roles_app":{"codigo":"admin"}}]""")
                     else -> V1StubResponse(200, "[]")
                 }
                 "/rest/v1/perfiles_usuario" in uri -> when {
@@ -70,7 +71,7 @@ class AdminSystemStatusSessionTest {
 
     @Test
     fun aSuperadminGetsTheirRealRolesAndBothFlags() {
-        val session = gateway(CopyOnWriteArrayList()).getAdminSession(superActor)
+        val session = runBlocking { gateway(CopyOnWriteArrayList()).getAdminSession(superActor) }
 
         assertEquals(superActor, session.usuarioId)
         assertEquals("Fran Superadmin", session.nombre)
@@ -81,7 +82,7 @@ class AdminSystemStatusSessionTest {
 
     @Test
     fun anAdminIsAdminButNotSuperadminAndAMissingNameStaysMissing() {
-        val session = gateway(CopyOnWriteArrayList()).getAdminSession(adminActor)
+        val session = runBlocking { gateway(CopyOnWriteArrayList()).getAdminSession(adminActor) }
 
         assertEquals(listOf("admin"), session.roles)
         assertFalse(session.esSuperadmin)
@@ -93,15 +94,29 @@ class AdminSystemStatusSessionTest {
     fun withoutAnActorThereIsNoSessionAndNothingIsRead() {
         val sent = CopyOnWriteArrayList<HttpRequest>()
 
-        val error = assertFailsWith<BackendDomainException> { gateway(sent).getAdminSession(null) }
+        val error = assertFailsWith<BackendDomainException> { runBlocking { gateway(sent).getAdminSession(null) } }
 
         assertEquals(HttpStatusCode.Forbidden, error.status)
         assertTrue(sent.isEmpty(), "sin actor no se consulta ninguna tabla")
     }
 
+    /** PS/B3: roles en UNA lectura con embed (sin leer el catálogo `roles_app` entero) + el nombre: dos viajes, no tres. */
+    @Test
+    fun theSessionReadsRolesInOneEmbeddedCallPlusTheName() {
+        val sent = CopyOnWriteArrayList<HttpRequest>()
+
+        runBlocking { gateway(sent).getAdminSession(superActor) }
+
+        val uris = sent.map { it.uri().toString() }
+        assertEquals(2, uris.size, uris.joinToString("\n"))
+        assertEquals(1, uris.count { "/rest/v1/roles_usuario" in it && "roles_app!inner(codigo)" in it }, uris.joinToString("\n"))
+        assertTrue(uris.none { "/rest/v1/roles_app" in it }, "el catálogo de roles ya no se lee en cada sesión")
+        assertEquals(1, uris.count { "/rest/v1/perfiles_usuario" in it })
+    }
+
     @Test
     fun anUnreadableProfileDoesNotHideTheRoles() {
-        val session = gateway(CopyOnWriteArrayList(), profileStatus = 500).getAdminSession(superActor)
+        val session = runBlocking { gateway(CopyOnWriteArrayList(), profileStatus = 500).getAdminSession(superActor) }
 
         assertNull(session.nombre)
         assertEquals(listOf("admin", "superadmin"), session.roles)

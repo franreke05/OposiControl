@@ -462,7 +462,7 @@ class QuestionsPresentationTest {
     fun `sin una unica correcta se dice que hay que marcarla`() {
         val ninguna = state().copy(draftOptions = options().map { it.copy(isCorrect = false) })
         assertNull(questionCorrectAnswerLabel(ninguna))
-        assertEquals("Marca cuál de las cuatro es la respuesta correcta.", questionCorrectAnswerNote(ninguna))
+        assertEquals("Marca cuál es la respuesta correcta.", questionCorrectAnswerNote(ninguna))
 
         val dos = state().copy(draftOptions = options().map { it.copy(isCorrect = it.label in listOf("A", "B")) })
         assertNull(questionCorrectAnswerLabel(dos))
@@ -473,13 +473,6 @@ class QuestionsPresentationTest {
         val rows = questionAnswerRows(state().copy(draftOptions = options(blank = true)))
         assertTrue(rows.all { it.empty })
         assertFalse(questionAnswerRows(state()).any { it.empty })
-    }
-
-    /** P0-5: el aviso dice la verdad concreta y no promete que editar opciones funcione. */
-    @Test
-    fun `el aviso de opciones no promete que el guardado vaya a funcionar`() {
-        assertTrue(QUESTION_OPTIONS_RISK_NOTE.contains("puede rechazar"), QUESTION_OPTIONS_RISK_NOTE)
-        assertFalse(QUESTION_OPTIONS_RISK_NOTE.lowercase().contains("se guardarán correctamente"))
     }
 
     // -----------------------------------------------------------------------

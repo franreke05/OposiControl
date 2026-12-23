@@ -27,7 +27,7 @@ internal val IMPORT_ERROR_GUIDANCE: Map<String, String> = mapOf(
     "IMPORT_DEMO_CONFLICT" to
         "Una pregunta de demostración no puede ser reserva ni estar anulada. Omite esa fila.",
     "IMPORT_OFFICIAL_RULES_INVALID" to
-        "Con este lote el examen quedaría inválido (por ejemplo, más preguntas anuladas que reservas). " +
+        "Con este lote el examen quedaría inválido (por ejemplo, con huecos en el orden de las reservas). " +
         "No se ha importado nada; revisa las reglas de puntuación del examen.",
 )
 

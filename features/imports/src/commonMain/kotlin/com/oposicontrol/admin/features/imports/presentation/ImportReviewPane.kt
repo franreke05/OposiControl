@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -50,7 +51,9 @@ import com.oposicontrol.admin.domain.model.RazonadoMarkup
 import com.oposicontrol.admin.domain.model.RazonadoMarkupMessages
 import com.oposicontrol.admin.features.controlv1.presentation.MarkupPreview
 import com.oposicontrol.admin.domain.model.IMPORT_BLOCK_RESERVE
+import com.oposicontrol.admin.domain.model.THREE_OPTIONS_NOTICE
 import com.oposicontrol.admin.domain.model.isReserve
+import com.oposicontrol.admin.domain.model.optionLetters
 import com.oposicontrol.admin.domain.model.reserveOrderOf
 
 /**
@@ -90,6 +93,15 @@ internal fun ImportReviewPane(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             ImportReviewFilters(state, batch, onIntent)
+
+            val linkable = importLinkableDuplicates(batch)
+            if (linkable > 0) {
+                SecondaryButton(
+                    text = "Vincular todas ($linkable)",
+                    onClick = { onIntent(ImportIntent.LinkAllDuplicates) },
+                    enabled = state.actionState !is UiAsync.Loading,
+                )
+            }
 
             if (detailBesideTable && state.editDraft != null) {
                 Row(
@@ -242,7 +254,8 @@ private fun ImportStagingRow(
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xxs), verticalAlignment = Alignment.CenterVertically) {
                 // La anulación es un dato de la pregunta en el examen: chip propio, aparte del estado de parseo.
                 // Una reserva lleva su número futuro: solo puntúa si se anula una principal.
-                if (item.isReserve) StatusChip(status = reserveNumber?.let { "Reserva $it" } ?: "Reserva", tone = StatusTone.NEUTRAL)
+                if (item.deliberateRepeat) StatusChip(status = IMPORT_REPEAT_CHIP, tone = StatusTone.NEUTRAL)
+                if (item.isReserve) StatusChip(status = importReserveChip(reserveNumber, item.replacesPosition), tone = StatusTone.NEUTRAL)
                 if (item.annulled) StatusChip(status = IMPORT_ANNULLED_CHIP, tone = IMPORT_ANNULLED_TONE)
                 StatusChip(status = importRowToneLabel(tone), tone = importRowToneStatusTone(tone))
             }
@@ -363,6 +376,9 @@ private fun ImportStagingDetail(
                 )
             }
         }
+        if (draft.deliberateRepeat) {
+            Text(IMPORT_REPEAT_NOTE, style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
+        }
         importRowLinkLabel(draft)?.let { link ->
             Text(link, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tokens.success)
         }
@@ -386,7 +402,7 @@ private fun ImportStagingDetail(
             minHeight = 64.dp,
             enabled = editable,
         )
-        listOf("A" to draft.optionA, "B" to draft.optionB, "C" to draft.optionC, "D" to draft.optionD)
+        listOf("A" to draft.optionA, "B" to draft.optionB, "C" to draft.optionC, "D" to draft.optionD).take(draft.optionCount)
             .forEach { (label, value) ->
                 ImportTextField(
                     value = value,
@@ -407,7 +423,7 @@ private fun ImportStagingDetail(
         ImportDropdown(
             label = "Respuesta correcta",
             selectedLabel = importRowCorrectAnswer(draft),
-            options = IMPORT_VALID_ANSWERS.sorted().map { it to it },
+            options = optionLetters(draft.optionCount).map { it to it },
             onSelect = { onIntent(ImportIntent.UpdateEditDraft(draft.copy(correctAnswer = it))) },
             enabled = editable,
         )
@@ -456,15 +472,38 @@ private fun ImportStagingDetail(
 
         // El bloque del examen oficial: una reserva se añade después de las principales y solo puntúa si se anula alguna.
         GlassToggleRow(
+            title = "Solo tiene tres opciones (A, B y C)",
+            description = if (draft.optionCount == 3) THREE_OPTIONS_NOTICE else "Actívalo si el examen oficial no trae opción D en esta pregunta.",
+            checked = draft.optionCount == 3,
+            onCheckedChange = { three -> onIntent(ImportIntent.UpdateEditDraft(importWithOptionCount(draft, if (three) 3 else 4))) },
+            enabled = editable,
+        )
+        GlassToggleRow(
             title = "Es una reserva",
-            description = "Se añade después de las preguntas principales y sustituye, por orden, a las anuladas. " +
+            description = "Se añade después de las preguntas principales y sustituye a las anuladas: por orden o a la que elijas. " +
                 "El número lo da su lugar entre las reservas del fichero.",
             checked = draft.isReserve,
             onCheckedChange = { reserve ->
-                onIntent(ImportIntent.UpdateEditDraft(draft.copy(block = if (reserve) IMPORT_BLOCK_RESERVE else IMPORT_BLOCK_MAIN)))
+                onIntent(
+                    ImportIntent.UpdateEditDraft(
+                        draft.copy(
+                            block = if (reserve) IMPORT_BLOCK_RESERVE else IMPORT_BLOCK_MAIN,
+                            replacesPosition = draft.replacesPosition.takeIf { reserve },
+                        ),
+                    ),
+                )
             },
             enabled = editable,
         )
+        if (draft.isReserve) {
+            ImportDropdown(
+                label = "Sustituye a",
+                selectedLabel = draft.replacesPosition?.let { "Pregunta $it" } ?: IMPORT_RESERVE_IN_ORDER,
+                options = importReserveTargetOptions(batch.staging, draft),
+                onSelect = { onIntent(ImportIntent.UpdateEditDraft(draft.copy(replacesPosition = it.toIntOrNull()))) },
+                enabled = editable,
+            )
+        }
         // La anulación es un dato de la pregunta EN EL EXAMEN, no del parseo: se corrige aquí, se
         // guarda con la fila y sólo lleva motivo si está anulada.
         GlassToggleRow(
@@ -493,7 +532,7 @@ private fun ImportStagingDetail(
         }
 
         if (editable) {
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                 if (actions.canSkip) {
                     SecondaryButton(
                         text = "Omitir",
@@ -513,6 +552,20 @@ private fun ImportStagingDetail(
                         text = "Deshacer vínculo",
                         size = ButtonSize.COMPACT,
                         onClick = { onIntent(ImportIntent.UnlinkStaging(draft)) },
+                    )
+                }
+                if (actions.canKeepBoth) {
+                    SecondaryButton(
+                        text = IMPORT_KEEP_BOTH_LABEL,
+                        size = ButtonSize.COMPACT,
+                        onClick = { onIntent(ImportIntent.KeepAsRepeat(draft)) },
+                    )
+                }
+                if (actions.canUndoRepeat) {
+                    SecondaryButton(
+                        text = "Ya no es una repetición",
+                        size = ButtonSize.COMPACT,
+                        onClick = { onIntent(ImportIntent.UndoRepeat(draft)) },
                     )
                 }
                 if (actions.canApprove) {

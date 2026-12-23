@@ -76,6 +76,9 @@ internal val FEEDBACK_TYPES: Set<String> =
 /** MASTER6-API-006: tope de `descripcion` del feedback de pregunta, en puntos de codigo (el valor que fijo la auditoria). */
 internal const val FEEDBACK_DESCRIPTION_MAX = 2_000
 
+/** PS/B8: columnas de `examenes` que lee la lista de la app (`toExamenDto` + `comunidadCodigos`); comprobadas en MAIN. */
+private const val APP_EXAMEN_LIST_COLUMNS = "id,titulo,descripcion,tipo_examen,tipo_acceso,total_preguntas,anio,comunidad_id"
+
 /** MASTER-SEC-007: limites de `POST /api/v1/app/eventos`. */
 internal const val EVENT_TEXT_MAX = 100
 internal const val EVENT_IDEMPOTENCY_KEY_MAX = 200
@@ -235,6 +238,19 @@ internal class JwtRejectedException(message: String) : IllegalStateException(mes
 internal val JwtVerificationLogger: org.slf4j.Logger = org.slf4j.LoggerFactory.getLogger("OC-KTOR-JWT")
 
 /**
+ * C3: descargas del JWKS fallidas (red, HTTP no 2xx, cuerpo ilegible). En Prometheus `jwks_refresh_failures_total`; alerta
+ * `JwksRefreshFailing`. Una por intento real (el anti-tormenta de 5 s no cuenta los fallos servidos desde la cache negativa).
+ */
+internal const val JWKS_REFRESH_FAILURES_METRIC = "jwks.refresh.failures"
+private val jwksRefreshFailures: io.micrometer.core.instrument.Counter by lazy {
+    io.micrometer.core.instrument.Counter.builder(JWKS_REFRESH_FAILURES_METRIC)
+        .description("Descargas del JWKS de Supabase fallidas")
+        .register(BackendPrometheusMetrics.registry)
+}
+
+internal fun recordJwksRefreshFailure() = jwksRefreshFailures.increment()
+
+/**
  * MASTER5-OBS-002: un token rechazado acaba en 401 en [surface]. Un rechazo esperado (firma, emisor, caducidad,
  * formato: [com.auth0.jwt.exceptions.JWTVerificationException] o [JwtRejectedException]) lo provoca cualquiera sin
  * autenticar: DEBUG, solo la clase. Cualquier otra excepcion es un fallo del verificador (un bug o una clave del JWKS
@@ -268,6 +284,12 @@ class SupabaseJwtVerifier(
     private val client: HttpClient = sharedUpstreamHttpClient,
     /** MASTER2-AUTH-004: timeout propio y corto del JWKS (antes UPSTREAM_REQUEST_TIMEOUT, ~20 s). */
     private val fetchTimeout: java.time.Duration = JWKS_FETCH_TIMEOUT,
+    /**
+     * SEC-V1-10: `(session_id, sub, iat) -> revocado?` (deny-list de Valkey, `SessionRevocationStore.isRevoked`). Un token
+     * revocado es [JwtRejectedException] (401); si la lista no responde, [java.io.IOException] (503, fail closed).
+     * `null` = sin lista (pruebas y desarrollo sin limitador).
+     */
+    private val revocationCheck: ((sessionId: String?, subject: String, issuedAtEpochSeconds: Long?) -> Boolean)? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val issuer = "$supabaseUrl/auth/v1"
@@ -314,10 +336,16 @@ class SupabaseJwtVerifier(
         val verified = JWT.require(Algorithm.ECDSA256(key, null)).withIssuer(issuer).withAudience("authenticated").build().verify(token)
         if (verified.expiresAt == null) throw JwtRejectedException("token sin exp")
         val subject = verified.subject ?: throw JwtRejectedException("token sin sub")
+        val issuedAt = verified.issuedAt?.toInstant()?.epochSecond
+        val sessionId = verified.getClaim("session_id").asString()?.takeIf(String::isNotBlank)
+        // SEC-V1-10: DESPUES de la firma (un token falso no consulta Valkey). IOException = lista caida -> 503.
+        if (revocationCheck?.invoke(sessionId, subject, issuedAt) == true) throw JwtRejectedException("sesion revocada")
         return VerifiedJwtClaims(
             subject = subject,
-            issuedAt = verified.issuedAt?.toInstant()?.epochSecond,
+            issuedAt = issuedAt,
             authTimes = amrTimestamps(verified.payload),
+            sessionId = sessionId,
+            expiresAt = verified.expiresAt.toInstant().epochSecond,
         )
     }
 
@@ -492,10 +520,12 @@ class SupabaseJwtVerifier(
                 fetchJwks()
             } catch (io: java.io.IOException) {
                 lastFailure = io
+                recordJwksRefreshFailure()
                 throw io
             } catch (bad: Exception) {
                 val wrapped = java.io.IOException(bad.message ?: "JWKS no disponible", bad)
                 lastFailure = wrapped
+                recordJwksRefreshFailure()
                 throw wrapped
             }
             // MASTER5-SEC-001: claves y fallo se publican ANTES de [lastAttemptAt]: un lector sin lock
@@ -857,7 +887,8 @@ class AppV1Gateway private constructor(
     }
 
     fun listExamenes(): List<AppExamenDto> {
-        val rows = get("/rest/v1/examenes?select=*&activo=eq.true${publishedByNow()}&order=anio.desc.nullslast,titulo.asc")
+        // PS/B8: solo las columnas de [toExamenDto] y [comunidadCodigos] (antes `select=*`, ~25 columnas por examen).
+        val rows = get("/rest/v1/examenes?select=$APP_EXAMEN_LIST_COLUMNS&activo=eq.true${publishedByNow()}&order=anio.desc.nullslast,titulo.asc")
         val codigos = rows.comunidadCodigos()
         return rows.map { it.toExamenDto(codigos) }
     }
@@ -1288,7 +1319,8 @@ class AppV1Gateway private constructor(
     }
 
     private fun perfil(usuarioId: String): AppPerfilDto? =
-        get("/rest/v1/perfiles_usuario?select=*&usuario_id=eq.$usuarioId&limit=1").firstOrNull()?.let {
+        // PS/B8: solo lo que se publica en [AppPerfilDto].
+        get("/rest/v1/perfiles_usuario?select=nombre_mostrar,username,es_invitado,onboarding_completado&usuario_id=eq.$usuarioId&limit=1").firstOrNull()?.let {
             AppPerfilDto(
                 usuarioId = usuarioId,
                 nombreMostrar = it.str("nombre_mostrar"),
@@ -1421,13 +1453,12 @@ class AppV1Gateway private constructor(
         /**
          * Revocar un rol debe surtir efecto en segundos, no en la siguiente sesión.
          *
-         * 90 s y no 30 s (F-17): el panel refresca la franja SYSTEM cada 60 s, y con
-         * un TTL menor que ese refresco CADA refresco pagaba la lectura de rol. Con
-         * 90 s, un administrador con el panel abierto cuesta como mucho una lectura
-         * cada dos refrescos, y una revocación sigue tardando minuto y medio como
-         * máximo en aplicarse.
+         * C4 (seguridad, plan 2026-11-19, sin MFA): 30 s. Antes 90 s (F-17) para que el refresco de 60 s de la franja SYSTEM
+         * no pagara una lectura de rol cada vez; sin segundo factor, que un rol retirado (o una cuenta dada de baja) siga
+         * operando minuto y medio pesa mas que una lectura de rol (con embed, una sola peticion) cada 30 s por administrador
+         * activo. Una revocacion tarda como mucho 30 s en aplicarse.
          */
-        internal const val ADMIN_ROLE_CACHE_TTL_MILLIS = 90_000L
+        internal const val ADMIN_ROLE_CACHE_TTL_MILLIS = 30_000L
         private const val ADMIN_ROLE_CACHE_MAX_ENTRIES = 1_000
 
         /**

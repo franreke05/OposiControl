@@ -19,6 +19,8 @@ import com.oposicontrol.admin.domain.model.IMPORT_BLOCK_MAIN
 import com.oposicontrol.admin.domain.model.IMPORT_BLOCK_RESERVE
 import com.oposicontrol.admin.domain.model.isReserve
 import com.oposicontrol.admin.domain.model.ContentImportDuplicate
+import com.oposicontrol.admin.domain.model.ContentImportLinkAllResult
+import com.oposicontrol.admin.domain.model.ContentImportLinkSkipped
 import com.oposicontrol.admin.domain.model.ContentImportStagingItem
 import com.oposicontrol.admin.domain.model.RazonadoMarkup
 import com.oposicontrol.admin.domain.model.ContentImportSummary
@@ -439,6 +441,27 @@ class KtorAdminV1ContentRepositoryImpl(
             response.requireBackendSuccess(endpoint)
             response.body<AdminLoteImportResponse>().let { it.data.toDomain().copy(publishResult = it.resultado?.toDomain()) }
         }
+
+    override suspend fun linkAllDuplicates(batchId: String): AppResult<ContentImportLinkAllResult> = adapter.safeCall {
+        val endpoint = BackendRoutes.adminV1ImportacionLinkAll(batchId)
+        val response = client.post(adminUrl(endpoint)) {
+            adminHeaders()
+            expectSuccess = false
+            // Compara el lote con todo el banco antes de escribir: mismo margen que publicar.
+            timeout {
+                requestTimeoutMillis = ADMIN_V1_BATCH_PUBLISH_TIMEOUT_MILLIS
+                socketTimeoutMillis = ADMIN_V1_BATCH_PUBLISH_TIMEOUT_MILLIS
+            }
+        }
+        response.requireBackendSuccess(endpoint)
+        response.body<AdminVincularDuplicadasResponse>().let { body ->
+            ContentImportLinkAllResult(
+                batch = body.data.toDomain(),
+                linked = body.resultado.vinculadas,
+                skipped = body.resultado.saltadas.map { ContentImportLinkSkipped(it.posicion, it.motivo) },
+            )
+        }
+    }
 
     /**
      * Quita la pregunta de ESTE examen y la deja intacta en el banco.
@@ -1015,6 +1038,16 @@ private data class AdminLoteResponse(val data: AdminLoteDto)
 @Serializable
 private data class AdminLoteImportResponse(val data: AdminLoteDto, val resultado: AdminImportResultadoDto? = null)
 
+/** `POST /importaciones/{loteId}/vincular-duplicadas`. */
+@Serializable
+private data class AdminVincularDuplicadasResponse(val data: AdminLoteDto, val resultado: AdminVincularDuplicadasDto)
+
+@Serializable
+private data class AdminVincularDuplicadasDto(val vinculadas: Int = 0, val saltadas: List<AdminVincularSaltadaDto> = emptyList())
+
+@Serializable
+private data class AdminVincularSaltadaDto(val posicion: Int = 0, val motivo: String = "")
+
 @Serializable
 private data class AdminImportResultadoDto(
     val ejecutado: Boolean = false,
@@ -1134,7 +1167,9 @@ private data class AdminOpcionDto(
     val letra: String = "",
     val texto: String = "",
     val posicion: Int = 0,
-    val esCorrecta: Boolean = false,
+    // Siempre en el cable: sin esto las incorrectas viajaban sin el campo y el
+    // servidor rechazaba la edición de respuestas (petición 7).
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val esCorrecta: Boolean = false,
 )
 
 @Serializable
@@ -1216,6 +1251,10 @@ private data class AdminStagingItemDto(
     val motivoAnulacion: String? = null,
     /** `PRINCIPAL` o `RESERVA` (FA37). Un backend anterior no lo manda: PRINCIPAL. */
     val bloque: String = "PRINCIPAL",
+    /** Solo en una reserva: la posición de la principal a la que sustituye. Un backend anterior no lo manda. */
+    val sustituyeAPosicion: Int? = null,
+    val repetidaAProposito: Boolean = false,
+    val numOpciones: Int = 4,
     /**
      * FA38 (SOLO LECTURA): la estructura que el servidor derivó del razonamiento (`null` = texto sin estilo). `razonamiento`
      * trae el texto FUENTE con marcas y es lo único que se escribe; este campo NUNCA se reenvía.
@@ -1229,6 +1268,8 @@ private data class AdminImportDuplicadoDto(
     val preguntaId: String? = null,
     val codigoPregunta: String = "",
     val stagingOriginalId: String? = null,
+    /** Ausente en un backend anterior: `false`. */
+    val respuestaDistinta: Boolean = false,
 )
 
 private fun AdminImportResultadoDto.toDomain() = ContentImportPublishResult(
@@ -1290,11 +1331,15 @@ private fun AdminStagingItemDto.toDomain() = ContentImportStagingItem(
             questionId = it.preguntaId,
             questionCode = it.codigoPregunta,
             stagingOriginalId = it.stagingOriginalId,
+            differentAnswer = it.respuestaDistinta,
         )
     },
     annulled = anulada,
     annulmentReason = motivoAnulacion,
     block = if (bloque.equals(IMPORT_BLOCK_RESERVE, ignoreCase = true)) IMPORT_BLOCK_RESERVE else IMPORT_BLOCK_MAIN,
+    replacesPosition = sustituyeAPosicion?.takeIf { it > 0 },
+    deliberateRepeat = repetidaAProposito,
+    optionCount = if (numOpciones == 3) 3 else 4,
     reasoningRich = razonamientoRico?.toRichDoc(),
 )
 
@@ -1331,7 +1376,8 @@ internal fun ContentImportStagingItem.toPatchBody(): JsonObject {
         text("opcionA", optionA)
         text("opcionB", optionB)
         text("opcionC", optionC)
-        text("opcionD", optionD)
+        text("opcionD", optionD.takeIf { optionCount == 4 }.orEmpty())
+        put("numOpciones", JsonPrimitive(optionCount))
         text("respuestaCorrecta", correctAnswer)
         text("razonamiento", reasoning)
         text("fuenteTexto", sourceText)
@@ -1339,10 +1385,13 @@ internal fun ContentImportStagingItem.toPatchBody(): JsonObject {
         put("estadoParseo", JsonPrimitive(parseStatus))
         // Omitir también manda `null` EXPLÍCITO: si no, el puntero viejo sobrevive en la fila y «Aprobar» lo resucita.
         put("vincularPreguntaId", JsonPrimitive(linkQuestionId?.takeIf { !lean && it.isNotBlank() }))
+        put("repetidaAProposito", JsonPrimitive(deliberateRepeat && !lean && linkQuestionId.isNullOrBlank()))
         put("anulada", JsonPrimitive(annulled))
         put("motivoAnulacion", JsonPrimitive(annulmentReason?.trim()?.takeIf { annulled && it.isNotEmpty() }))
         // El bloque viaja siempre: reenviar el valor leído no mueve nada, y el servidor rechaza cualquier valor que no sea PRINCIPAL o RESERVA.
         put("bloque", JsonPrimitive(if (isReserve) IMPORT_BLOCK_RESERVE else IMPORT_BLOCK_MAIN))
+        // 0 = quitar la asignación. Solo en las reservas: una principal la pierde en el servidor.
+        if (isReserve) put("sustituyeAPosicion", JsonPrimitive(replacesPosition ?: 0))
     }
 }
 

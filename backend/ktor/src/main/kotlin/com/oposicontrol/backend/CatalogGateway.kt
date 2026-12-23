@@ -76,7 +76,11 @@ internal data class CommunityRef(val codigo: String? = null)
 internal data class UserSpecialtyRow(@SerialName("especialidad_principal_id") val especialidadPrincipalId: String? = null)
 
 @Serializable
-internal data class CommunityNameRow(val codigo: String, val nombre: String)
+internal data class CommunityNameRow(val codigo: String, val nombre: String, val id: String? = null)
+
+/** Peticion 5 (2026-12-22): la entrada conjunta «Ceuta y Melilla» (solo para examenes) y las dos ciudades cuyo filtro la incluye. */
+internal const val JOINT_COMMUNITY_CODE = "ES-CE-ML"
+internal val JOINT_COMMUNITY_MEMBERS = listOf("ES-CE", "ES-ML")
 
 @Serializable
 internal data class CatalogExamRow(
@@ -228,6 +232,8 @@ internal data class CatalogFilter(
     val specialtyId: String? = null,
     val communityId: String? = null,
     val year: Int? = null,
+    /** La entrada conjunta que tambien entra en el filtro [communityId] (Ceuta o Melilla); lo pone [CatalogService], no el cliente. */
+    val jointCommunityId: String? = null,
 )
 
 /** Clave de keyset ya validada: instante tal cual lo devolvio PostgREST (microsegundos) + id. */
@@ -422,9 +428,8 @@ internal class CatalogGateway(
     }
 
     /** V1: nombre legible de cada comunidad por codigo (tabla pequena y acotada). Nunca se muestra el codigo crudo (ES-MD). */
-    fun communityNames(): Map<String, String> =
-        decodeList<CommunityNameRow>(upstream.get("/rest/v1/comunidades_autonomas?select=codigo,nombre&order=codigo.asc&limit=200"))
-            .associate { it.codigo to it.nombre }
+    fun communities(): List<CommunityNameRow> =
+        decodeList(upstream.get("/rest/v1/comunidades_autonomas?select=codigo,nombre,id&order=codigo.asc&limit=200"))
 
     /** `capacidades_especialidad` por especialidad; sin fila = abierto (default de la tabla). */
     /** D2-17: especialidades ACTIVAS (catalogo acotado). Pide [max] + 1 para que el llamante falle cerrado si hay mas. */
@@ -476,7 +481,9 @@ internal class CatalogGateway(
     private fun filterPredicate(prefix: String, filter: CatalogFilter): String = buildString {
         filter.kind?.let { append("&${prefix}tipo_examen=eq.${it.wire}") }
         filter.specialtyId?.let { append("&${prefix}especialidad_id=eq.$it") }
-        filter.communityId?.let { append("&${prefix}comunidad_id=eq.$it") }
+        filter.communityId?.let { id ->
+            append(filter.jointCommunityId?.let { "&${prefix}comunidad_id=in.($id,$it)" } ?: "&${prefix}comunidad_id=eq.$id")
+        }
         filter.year?.let { append("&${prefix}anio=eq.$it") }
     }
 

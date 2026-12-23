@@ -57,9 +57,16 @@
 
 	encode zstd gzip
 
+	# C5 (seguridad): la API solo sirve JSON y binarios (nunca HTML): no se puede enmarcar, no envia Referer, una respuesta
+	# abierta por error en un navegador no ejecuta ni carga nada (CSP `default-src 'none'`) y no pide permisos de hardware.
+	# Validado con la version EXACTA del host (Caddy 2.6.2, ver acta 2026-11-19-ss-seguridad).
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
 		-Server
 	}
 	# Id de peticion generado en el borde (no se confia en uno entrante); el cliente lo recibe y lo cita en soporte.
@@ -80,6 +87,26 @@
 		# --- OposiControl (1 instancia): 201 rutas ADMIN, enumeradas. NO se enruta `/admin*` en bloque. ---
 		@control path /api/v1/admin /api/v1/admin/* /admin/audit /admin/audit/* /admin/exam-access /admin/exam-access/* /admin/moderation /admin/moderation/* /admin/news-types /admin/news-types/* /admin/roles /admin/roles/* /admin/settings /admin/settings/* /admin/support /admin/support/* /admin/ticket-wallets /admin/ticket-wallets/* /admin/users /admin/users/* /content/comunidades /content/comunidades/* /content/especialidades /content/especialidades/* /content/etiquetas /content/etiquetas/* /content/noticias /content/noticias/* /content/preguntas /content/preguntas/* /content/rafaga /content/rafaga/* /content/solucionarios /content/solucionarios/* /dashboard/metrics /tags /search /search/reindex
 		handle @control {
+			# C2 (seguridad): tope INCONDICIONAL del cuerpo del plano admin. Lo mayor que acepta Ktor es un recurso de pregunta
+			# (50 MB, el limite del bucket) mas las cabeceras/campos del multipart; portadas 10 MB, PDF 20 MB, JSON 2 MB
+			# (@bounded). OJO: en Caddy `MB` = 10^6 y Ktor cuenta MiB (50 MiB = 52428800 bytes): 54MiB deja ~4 MiB de margen de
+			# multipart; un cuerpo mayor lo corta Caddy sin llegar a Ktor, con 413 JSON (SI-1.4, abajo).
+			request_body {
+				max_size 54MiB
+			}
+			# SI-1.4 (B1, limite de 50 MiB mantenido por el propietario): Caddy 2.6.2 responde 502 VACIO (no 413) cuando un cuerpo
+			# con Content-Length supera max_size dentro de reverse_proxy (probado con caddy:2.6.2 y un upstream que lee el cuerpo).
+			# Por eso se corta ANTES de proxyar, por Content-Length, con el mismo sobre JSON que Ktor; el cuerpo `chunked` (sin
+			# longitud) lo corta request_body y lo viste handle_errors (abajo). 56623104 = 54MiB.
+			@resource_oversize {
+				path_regexp ^/api/v1/admin/preguntas/[^/]+/recursos/archivo$
+				expression `{http.request.header.Content-Length} != "" && int({http.request.header.Content-Length}) > 56623104`
+			}
+			@control_oversize expression `{http.request.header.Content-Length} != "" && int({http.request.header.Content-Length}) > 56623104`
+			header @control_oversize Content-Type "application/json; charset=utf-8"
+			header @control_oversize Connection close
+			respond @resource_oversize `{"error":"question_resource_too_large","message":"El archivo supera el máximo de 50 MB; comprímelo antes de subirlo.","code":"QUESTION_RESOURCE_TOO_LARGE"}` 413
+			respond @control_oversize `{"error":"payload_too_large","message":"La peticion es demasiado grande.","code":"PAYLOAD_TOO_LARGE"}` 413
 			reverse_proxy ktor-control:8080 {
 				header_up X-Forwarded-For {client_ip}
 				header_up X-Request-Id {http.request.uuid}
@@ -162,6 +189,23 @@
 		# Deny by default: ninguna otra ruta llega a Ktor.
 		handle {
 			respond 404
+		}
+	}
+	# SI-1.4: el 413 de request_body (cuerpo chunked > 54MiB en el plano admin, o > 2MB/3MB en el resto) sale con el sobre
+	# JSON de Ktor en vez de vacio; el panel ensena su `message`. Cualquier otro error (502, 503...) sigue igual que antes.
+	handle_errors {
+		@resource_too_large {
+			expression {http.error.status_code} == 413
+			path_regexp ^/api/v1/admin/preguntas/[^/]+/recursos/archivo$
+		}
+		handle @resource_too_large {
+			header Content-Type "application/json; charset=utf-8"
+			respond `{"error":"question_resource_too_large","message":"El archivo supera el máximo de 50 MB; comprímelo antes de subirlo.","code":"QUESTION_RESOURCE_TOO_LARGE"}` 413
+		}
+		@too_large expression {http.error.status_code} == 413
+		handle @too_large {
+			header Content-Type "application/json; charset=utf-8"
+			respond `{"error":"payload_too_large","message":"La peticion es demasiado grande.","code":"PAYLOAD_TOO_LARGE"}` 413
 		}
 	}
 }

@@ -240,24 +240,26 @@ fun Route.adminRankingsRoutes(gateway: AdminRankingsGateway) {
     route("/api/v1/admin/rankings") {
         // Catálogo de niveles de liga. Es el dato real de este módulo.
         get("/ligas") {
-            call.respond(AdminLigasNivelResponse(gateway.listLigasNivel()))
+            call.respond(AdminLigasNivelResponse(withUpstreamIo { gateway.listLigasNivel() }))
         }
 
         // Clasificación global paginada.
         get("/global") {
-            call.respond(gateway.globalRanking(call.rankingPage()))
+            val page = call.rankingPage()
+            call.respond(withUpstreamIo { gateway.globalRanking(page) })
         }
 
         // Clasificación dentro de un nivel de liga.
         get("/liga/{ligaNivelId}") {
             val ligaNivelId = call.requiredPath("ligaNivelId").validatedUuid("ligaNivelId")
-            call.respond(gateway.ligaRanking(ligaNivelId, call.rankingPage()))
+            val page = call.rankingPage()
+            call.respond(withUpstreamIo { gateway.ligaRanking(ligaNivelId, page) })
         }
 
         // Posición competitiva de un usuario concreto.
         get("/usuario/{usuarioId}") {
             val usuarioId = call.requiredPath("usuarioId").validatedUuid("usuarioId")
-            call.respond(AdminUserStandingResponse(gateway.userStanding(usuarioId)))
+            call.respond(AdminUserStandingResponse(withUpstreamIo { gateway.userStanding(usuarioId) }))
         }
 
         // Búsqueda de usuarios por nombre para llegar a su ficha competitiva.
@@ -265,7 +267,8 @@ fun Route.adminRankingsRoutes(gateway: AdminRankingsGateway) {
         // pantalla es "encuéntrame a quien quiero mirar en el ranking".
         get("/usuarios") {
             val query = call.request.queryParameters["q"].orEmpty()
-            call.respond(gateway.searchUsuarios(query, call.rankingPage()))
+            val page = call.rankingPage()
+            call.respond(withUpstreamIo { gateway.searchUsuarios(query, page) })
         }
     }
 }
@@ -289,7 +292,7 @@ private fun io.ktor.server.application.ApplicationCall.rankingPage(): AdminPageR
  * No comparte instancia con [AdminV1Gateway] a propósito: éste no tiene ni una
  * sola operación de escritura, y tenerlo aparte hace evidente en el código —no
  * sólo en un comentario— que por aquí no se puede tocar una clasificación.
- * El cliente HTTP sí es el compartido ([newUpstreamHttpClient]) y cada petición
+ * El cliente HTTP sí es el compartido ([sharedUpstreamHttpClient], PS/B4) y cada petición
  * lleva [UPSTREAM_REQUEST_TIMEOUT]: una respuesta colgada de Supabase no debe
  * bloquear el hilo indefinidamente.
  */
@@ -297,7 +300,7 @@ class AdminRankingsGateway private constructor(
     private val supabaseUrl: String,
     private val serviceRoleKey: String,
     private val json: Json,
-    private val client: HttpClient = newUpstreamHttpClient(),
+    private val client: HttpClient = sharedUpstreamHttpClient,
 ) {
 
     /** Columnas de `estado_competitivo_usuario` que necesita el panel. */

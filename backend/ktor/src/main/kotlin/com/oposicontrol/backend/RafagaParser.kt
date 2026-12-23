@@ -1,6 +1,7 @@
 package com.oposicontrol.backend
 
 import org.apache.pdfbox.Loader
+import org.apache.pdfbox.io.MemoryUsageSetting
 import org.apache.pdfbox.text.PDFTextStripper
 import java.text.Normalizer
 
@@ -46,6 +47,8 @@ internal data class ParsedPregunta(
     val motivoAnulacion: String? = null,
     /** FA37: `PRINCIPAL` | `RESERVA`, from the last `--- BLOQUE: X ---` marker before the question (default PRINCIPAL). */
     val bloque: String = BLOQUE_PRINCIPAL,
+    /** `SUSTITUYE_A: 24` en una reserva: el lugar EN EL ARCHIVO de la principal a la que sustituye. `null` = por orden. */
+    val sustituyeA: Int? = null,
 )
 
 internal data class RafagaParseError(
@@ -87,6 +90,8 @@ internal data class RafagaBloqueConError(
     /** Lo que el PDF decía de `MOTIVO_ANULACION` (recortado; `null` si vacío). Puede pasar de 500: es justo el error. */
     val motivoAnulacion: String? = null,
     val bloque: String = BLOQUE_PRINCIPAL,
+    /** El número de `SUSTITUYE_A` si se pudo leer, aunque no sea válido para esta fila. */
+    val sustituyeA: Int? = null,
 )
 
 /**
@@ -102,7 +107,17 @@ internal data class RafagaParseResult(
     val bloquesConError: List<RafagaBloqueConError>,
     /** FA37: every `CODIGO_EXAMEN: X` header line found before the first separator (normally exactly one or none). */
     val codigosExamen: List<String> = emptyList(),
-)
+    /** Cada línea `OPCIONES: N` de la cabecera, tal cual (lo normal: ninguna = 4 opciones). La valida quien crea el lote. */
+    val cabecerasOpciones: List<String> = emptyList(),
+) {
+    /** 3 sólo si el archivo lo declara; cualquier otra cosa, 4. */
+    val numOpciones: Int get() = numOpcionesDe(cabecerasOpciones)
+}
+
+private fun numOpcionesDe(cabeceras: List<String>): Int = if (cabeceras.distinct() == listOf("3")) 3 else 4
+
+/** `OPCIONES: 3` en la cabecera: TODAS las preguntas del archivo tienen sólo A, B y C. Sin ella, una D ausente es un error. */
+private val HEADER_OPCIONES = Regex("^OPCIONES\\s*:\\s*(\\S.*)$")
 
 /** FA37: the two blocks of an official exam file. */
 internal const val BLOQUE_PRINCIPAL = "PRINCIPAL"
@@ -121,7 +136,8 @@ private val HEADER_CODIGO_EXAMEN = Regex("^CODIGO_EXAMEN\\s*:\\s*(\\S.*)$")
 private val TEXT_FIELDS = listOf("TITULO", "A", "B", "C", "D", "RESPUESTA", "RAZONAMIENTO", "FUENTE", "ETIQUETA")
 private const val FIELD_ESTADO = "ESTADO"
 private const val FIELD_MOTIVO = "MOTIVO_ANULACION"
-private val KNOWN_FIELDS = TEXT_FIELDS.toSet() + FIELD_ESTADO + FIELD_MOTIVO
+private const val FIELD_SUSTITUYE = "SUSTITUYE_A"
+private val KNOWN_FIELDS = TEXT_FIELDS.toSet() + FIELD_ESTADO + FIELD_MOTIVO + FIELD_SUSTITUYE
 
 /**
  * El ÚNICO separador oficial: una línea que, recortada, es exactamente `--- PREGUNTA ---`
@@ -178,6 +194,17 @@ internal const val INVALID_SEPARATOR_DETAIL = "Separador no válido: usa exactam
 /** El aviso de pie/número de página, literal. */
 internal const val PAGE_MARKER_WARNING = "Posible pie o número de página dentro del texto: revisa la fila"
 
+/** Campos de texto libre: una línea «estado: febril» dentro de ellos es prosa, no una clave. */
+private val PROSE_FIELDS = setOf("TITULO", "A", "B", "C", "D", "RAZONAMIENTO", FIELD_MOTIVO)
+
+/** El aviso cuando una línea con aspecto de clave se ha dejado como texto. La línea va citada para que el revisor la encuentre. */
+internal fun keyKeptAsTextWarning(linea: String): String =
+    "La línea «${linea.take(60)}» parece una clave, pero se ha dejado como texto de la pregunta: comprueba que es así."
+
+/** Una reserva asignada a una pregunta que el archivo no marca como anulada: no se usaría. */
+internal fun reserveTargetNotAnnulledWarning(numero: Int): String =
+    "SUSTITUYE_A: la pregunta $numero no está anulada en el archivo; esta reserva no se usará mientras no se anule."
+
 /** Regla de etiquetas: el separador es la coma. */
 internal const val ETIQUETA_SEPARATOR_WARNING = "ETIQUETA: separa los temas con comas, no con punto y coma"
 internal const val MAX_ETIQUETAS_POR_PREGUNTA = PREGUNTA_ETIQUETAS_MAX
@@ -216,8 +243,28 @@ internal const val RAFAGA_DISCARDS_EXTRAS_WARNING =
 internal const val PDF_IMPORT_MAX_PAGES = 400
 internal const val PDF_IMPORT_MAX_CHARS = 4_000_000
 
-internal fun extractTextFromPdf(bytes: ByteArray): String =
-    Loader.loadPDF(bytes).use { doc ->
+/**
+ * C2: topes de RECURSOS del lector (ademas de paginas y texto). [PDF_IMPORT_MAX_SCRATCH_BYTES] acota la cache de flujos
+ * (`MemoryUsageSetting`, solo memoria, sin ficheros temporales): un flujo comprimido que se expande mas alla es un
+ * [java.io.IOException] -> 422. [PDF_IMPORT_MAX_MILLIS] es un plazo cooperativo comprobado al cargar y entre paginas: un PDF
+ * que tarda mas se rechaza (422) en vez de ocupar un hilo de IO indefinidamente. No interrumpe una sola pagina patologica
+ * a mitad (PDFBox no atiende interrupciones); el tope de paginas y el de memoria acotan ese caso.
+ */
+internal const val PDF_IMPORT_MAX_SCRATCH_BYTES = 64L * 1024 * 1024
+internal const val PDF_IMPORT_MAX_MILLIS = 30_000L
+
+internal fun extractTextFromPdf(
+    bytes: ByteArray,
+    nowMillis: () -> Long = System::currentTimeMillis,
+    maxMillis: Long = PDF_IMPORT_MAX_MILLIS,
+): String {
+    // Defensa en profundidad: la ruta ya responde 415 a lo que no empieza por `%PDF-`.
+    require(UploadMagic.isPdf(bytes)) { "No es un PDF." }
+    val deadline = nowMillis() + maxMillis
+    fun checkDeadline() = check(nowMillis() <= deadline) { "El PDF tarda demasiado en leerse." }
+    val cache = MemoryUsageSetting.setupMainMemoryOnly(PDF_IMPORT_MAX_SCRATCH_BYTES).streamCache
+    return Loader.loadPDF(bytes, "", null, null, cache).use { doc ->
+        checkDeadline()
         require(doc.numberOfPages <= PDF_IMPORT_MAX_PAGES) { "El PDF tiene mas de $PDF_IMPORT_MAX_PAGES paginas." }
         // Pagina a pagina y con tope: el texto nunca crece en memoria mas alla del limite, lo que haya despues se rechaza.
         val text = StringBuilder()
@@ -227,9 +274,11 @@ internal fun extractTextFromPdf(bytes: ByteArray): String =
             stripper.endPage = page
             text.append(stripper.getText(doc))
             require(text.length <= PDF_IMPORT_MAX_CHARS) { "El PDF contiene demasiado texto para importarlo de una vez." }
+            checkDeadline()
         }
         text.toString()
     }
+}
 
 /** Compatibilidad: el flujo de Ráfaga, que es el que existía antes de que hubiera tipos. */
 internal fun parseRafagaText(text: String): RafagaParseResult = parseQuestionBlocks(text, "rafaga")
@@ -246,7 +295,7 @@ private class RawBlock(val separatorLine: String?, val invalidSeparator: Boolean
  * - Un bloque oficial vacío (dos separadores seguidos, o uno al final) no es una pregunta.
  */
 /** Los bloques y si el PREÁMBULO ignorado tenía forma de pregunta (una pregunta 1 perdida). */
-private class SplitResult(val blocks: List<RawBlock>, val preambleLooksLikeQuestion: Boolean, val codigosExamen: List<String> = emptyList())
+private class SplitResult(val blocks: List<RawBlock>, val preambleLooksLikeQuestion: Boolean, val codigosExamen: List<String> = emptyList(), val cabecerasOpciones: List<String> = emptyList())
 
 private val PREAMBLE_TITLE_LINE = Regex("^TITULO\\s*:", RegexOption.IGNORE_CASE)
 private val PREAMBLE_BODY_LINE = Regex("^(?:[A-D]|RESPUESTA)\\s*:", RegexOption.IGNORE_CASE)
@@ -304,7 +353,8 @@ private fun splitBlocks(text: String): SplitResult {
     val looksLikeQuestion = preamble.any { PREAMBLE_TITLE_LINE.containsMatchIn(it) } &&
         preamble.any { PREAMBLE_BODY_LINE.containsMatchIn(it) }
     val codigos = preamble.mapNotNull { HEADER_CODIGO_EXAMEN.matchEntire(it)?.groupValues?.get(1)?.trim() }
-    return SplitResult(blocks, looksLikeQuestion, codigos)
+    val opciones = preamble.mapNotNull { HEADER_OPCIONES.matchEntire(it)?.groupValues?.get(1)?.trim() }
+    return SplitResult(blocks, looksLikeQuestion, codigos, opciones)
 }
 
 /**
@@ -333,6 +383,9 @@ private fun splitBlocks(text: String): SplitResult {
  * 5. Una clave con grafía casi correcta (`Fuente:`, `TÍTULO:`, `respuesta:`) es un ERROR
  *    («Clave mal escrita: usa X»): antes se pegaba al campo anterior. `Nota:` en prosa sigue
  *    siendo texto. Las claves antiguas con guion bajo (`ID_GLOBAL:`) siguen rechazadas.
+ *    Excepción (2026-12-22): dentro de un texto libre, `estado: febril` (sin nada que recuerde a «anulada») y, mientras
+ *    se lee el TITULO, una clave en minúsculas que ahí no toca (`fuente: hídrica`) son TEXTO: se conservan y la fila sale
+ *    con ADVERTENCIA ([keyKeptAsTextWarning]), que hay que aprobar. Ver [esTextoYNoClave].
  * 6. Sin heurística mágica de cabeceras/pies: sólo un AVISO si una línea de continuación es
  *    exactamente un marcador de página ([PAGE_MARKER_WARNING]).
  *
@@ -350,6 +403,9 @@ internal fun parseQuestionBlocks(text: String, tipoPregunta: String): RafagaPars
     val exigeRazonamiento = tipo in TYPES_REQUIRING_REASONING
 
     val split = splitBlocks(normalizeInvisible(text))
+    val letras = listOf("A", "B", "C", "D").take(numOpcionesDe(split.cabecerasOpciones))
+    val scans = split.blocks.map { extractFields(it.lines.joinToString("\n").trim()) }
+    val sustituciones = scans.map { it.fields[FIELD_SUSTITUYE]?.trim() }
     split.blocks.forEachIndexed { i, raw ->
         val numero = i + 1
         val block = raw.lines.joinToString("\n").trim()
@@ -358,7 +414,7 @@ internal fun parseQuestionBlocks(text: String, tipoPregunta: String): RafagaPars
         } else {
             block
         }
-        val scan = extractFields(block)
+        val scan = scans[i]
         val fields = scan.fields
         val erroresDelBloque = mutableListOf<RafagaParseError>()
         fun error(campo: String, detalle: String) {
@@ -384,7 +440,10 @@ internal fun parseQuestionBlocks(text: String, tipoPregunta: String): RafagaPars
         // Es barato validarlo todo: un bloque sin título también dice qué opciones y qué
         // respuesta le faltan, en vez de obligar al revisor a descubrirlo de uno en uno.
         var opcionError = false
-        for (letra in listOf("A", "B", "C", "D")) {
+        if ("D" !in letras && !fields["D"].isNullOrBlank()) {
+            error("D", "El archivo declara OPCIONES: 3 y esta pregunta trae una opción D")
+        }
+        for (letra in letras) {
             val texto = fields[letra]?.trim()
             if (texto.isNullOrBlank()) {
                 error(letra, "Opción $letra obligatoria")
@@ -394,11 +453,11 @@ internal fun parseQuestionBlocks(text: String, tipoPregunta: String): RafagaPars
             }
         }
         val valorRespuesta = fields["RESPUESTA"]?.trim()?.uppercase()
-        if (valorRespuesta.isNullOrBlank() || valorRespuesta !in setOf("A", "B", "C", "D")) {
+        if (valorRespuesta.isNullOrBlank() || valorRespuesta !in letras) {
             // Sin opciones completas no se acumula: el bloque ya falla por ellas y el
             // revisor arregla primero eso (comportamiento anterior, conservado).
             if (!opcionError) {
-                error("RESPUESTA", "Debe ser A, B, C o D — recibido: '${valorRespuesta.orEmpty()}'")
+                error("RESPUESTA", "Debe ser ${if (letras.size == 3) "A, B o C" else "A, B, C o D"} — recibido: '${valorRespuesta.orEmpty()}'")
             }
         } else {
             respuesta = valorRespuesta
@@ -425,6 +484,20 @@ internal fun parseQuestionBlocks(text: String, tipoPregunta: String): RafagaPars
             }
         }
 
+        // SUSTITUYE_A: se valida contra el archivo entero (el destino puede ir delante o detrás).
+        val sustituyeTexto = sustituciones[i]
+        val sustituyeA = sustituyeTexto?.toIntOrNull()?.takeIf { it > 0 }
+        if (sustituyeTexto != null) {
+            when {
+                raw.bloque != BLOQUE_RESERVA -> error(FIELD_SUSTITUYE, "solo se admite en una pregunta del bloque RESERVA")
+                sustituyeA == null -> error(FIELD_SUSTITUYE, "tiene que ser el número de orden de la pregunta en el archivo (por ejemplo, SUSTITUYE_A: 24)")
+                split.blocks.getOrNull(sustituyeA - 1)?.bloque != BLOQUE_PRINCIPAL ->
+                    error(FIELD_SUSTITUYE, "la pregunta $sustituyeA del archivo no existe o no es una pregunta principal")
+                sustituciones.indices.any { it != i && split.blocks[it].bloque == BLOQUE_RESERVA && sustituciones[it]?.toIntOrNull() == sustituyeA } ->
+                    error(FIELD_SUSTITUYE, "hay otra reserva que también sustituye a la pregunta $sustituyeA")
+            }
+        }
+
         // Regla de etiquetas (propietario 2026-10-22): se separan por comas; un «;» se acepta como coma pero se
         // avisa; las repetidas se quitan; más de MAX_ETIQUETAS_POR_PREGUNTA es un aviso (sólo se enlazan las primeras).
         val etiquetaCruda = fields["ETIQUETA"].orEmpty()
@@ -445,6 +518,8 @@ internal fun parseQuestionBlocks(text: String, tipoPregunta: String): RafagaPars
                 RAFAGA_DISCARDS_EXTRAS_WARNING
                     .takeIf { !exigeRazonamiento && (razonamiento.isNotBlank() || fuente.isNotBlank()) },
                 PAGE_MARKER_WARNING.takeIf { scan.posiblePaginaEnTexto },
+                sustituyeA?.takeIf { scans[it - 1].fields[FIELD_ESTADO]?.trim()?.uppercase() != "ANULADA" }?.let { reserveTargetNotAnnulledWarning(it) },
+                scan.clavesComoTexto.takeIf { it.isNotEmpty() }?.joinToString(" ") { keyKeptAsTextWarning(it) },
                 PREAMBLE_LOOKS_LIKE_QUESTION_WARNING.takeIf { i == 0 && split.preambleLooksLikeQuestion },
             ) + avisoEtiquetas
             preguntas += ParsedPregunta(
@@ -460,6 +535,7 @@ internal fun parseQuestionBlocks(text: String, tipoPregunta: String): RafagaPars
                 anulada = anulada,
                 motivoAnulacion = motivo.takeIf { anulada },
                 bloque = raw.bloque,
+                sustituyeA = sustituyeA,
             )
         } else {
             errores += erroresDelBloque
@@ -486,11 +562,12 @@ internal fun parseQuestionBlocks(text: String, tipoPregunta: String): RafagaPars
                 anulada = anulada,
                 motivoAnulacion = motivo,
                 bloque = raw.bloque,
+                sustituyeA = sustituyeA,
             )
         }
     }
 
-    return RafagaParseResult(preguntas, errores, bloquesConError, split.codigosExamen)
+    return RafagaParseResult(preguntas, errores, bloquesConError, split.codigosExamen, split.cabecerasOpciones)
 }
 
 /** Todo lo que salió de leer un bloque: los campos (el PRIMER valor de cada uno) y sus anomalías. */
@@ -503,11 +580,48 @@ private class FieldScan(
     val posiblePaginaEnTexto: Boolean,
     /** Pares (campo, detalle): líneas de ESTADO/MOTIVO_ANULACION/ANULADA sin `:` ASCII. */
     val estadoSinDosPuntos: List<Pair<String, String>>,
+    /** Líneas con aspecto de clave que se han conservado como texto ([esTextoYNoClave]). */
+    val clavesComoTexto: List<String>,
 )
 
 /** Sin acentos y en mayúsculas: `Título` → `TITULO`. */
 private fun foldKey(key: String): String =
     Normalizer.normalize(key.trim(), Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "").uppercase()
+
+/** Contiene «nul» (anulada, nula, anulda…) o su primera palabra tras la clave es ANULADA con hasta dos letras cambiadas (anualda, anluada). */
+private fun recuerdaAAnulada(linea: String): Boolean {
+    val plegada = foldKey(linea)
+    if ("NUL" in plegada) return true
+    val valor = plegada.replace(Regex("^ESTADO[^\\p{L}]*"), "").takeWhile { it.isLetter() }
+    return distanciaEdicion(valor, "ANULADA") <= 2
+}
+
+private fun distanciaEdicion(a: String, b: String): Int {
+    var fila = IntArray(b.length + 1) { it }
+    a.forEachIndexed { i, x ->
+        val nueva = IntArray(b.length + 1).also { it[0] = i + 1 }
+        b.forEachIndexed { j, y -> nueva[j + 1] = minOf(nueva[j] + 1, fila[j + 1] + 1, fila[j] + if (x == y) 0 else 1) }
+        fila = nueva
+    }
+    return fila[b.length]
+}
+
+/**
+ * ¿La línea `[escrita]: …` es TEXTO del campo [actual] y no una clave? Sólo en estos casos:
+ *
+ * - **ESTADO**: su único valor es ANULADA. Con cualquier otro valor, y dentro de un texto libre, es prosa («estado: febril
+ *   y con tos»). Escrito exactamente `ESTADO:` sólo se admite como prosa en el TITULO; después de las opciones es un error.
+ *   Si la línea recuerda a una anulación ([recuerdaAAnulada]) NUNCA es prosa: una anulación no se pierde en silencio.
+ * - **Cualquier otra clave en minúsculas** mientras se lee el TITULO, salvo las que tocan ahí (`a:`, `titulo:`).
+ */
+private fun esTextoYNoClave(escrita: String, clave: String, linea: String, actual: String?): Boolean {
+    if (clave == FIELD_MOTIVO || recuerdaAAnulada(linea)) return false
+    return if (clave == FIELD_ESTADO) {
+        if (escrita == FIELD_ESTADO) actual == "TITULO" else actual in PROSE_FIELDS
+    } else {
+        actual == "TITULO" && clave != "TITULO" && clave != "A" && escrita.first().isLowerCase()
+    }
+}
 
 /**
  * Los campos del bloque y sus anomalías.
@@ -528,6 +642,7 @@ private fun extractFields(block: String): FieldScan {
     val duplicados = linkedSetOf<String>()
     var posiblePagina = false
     val estadoSinDosPuntos = linkedSetOf<Pair<String, String>>()
+    val clavesComoTexto = linkedSetOf<String>()
     var current: String? = null
     for (line in block.lines()) {
         val trimmed = line.trim()
@@ -535,6 +650,12 @@ private fun extractFields(block: String): FieldScan {
         val colonIdx = trimmed.indexOf(':')
         if (colonIdx > 0) {
             val key = trimmed.substring(0, colonIdx).trim()
+            val casi = foldKey(key)
+            if (casi in KNOWN_FIELDS && esTextoYNoClave(key, casi, trimmed, current)) {
+                clavesComoTexto += trimmed
+                result.getValue(current!!).append('\n').append(trimmed)
+                continue
+            }
             if (key in KNOWN_FIELDS) {
                 if (key in result) {
                     duplicados += key
@@ -545,7 +666,6 @@ private fun extractFields(block: String): FieldScan {
                 }
                 continue
             }
-            val casi = foldKey(key)
             if (casi in KNOWN_FIELDS) {
                 clavesMalEscritas.putIfAbsent(key, casi)
                 current = null
@@ -558,6 +678,12 @@ private fun extractFields(block: String): FieldScan {
                 // contamine el campo anterior.
                 continue
             }
+        }
+        // Un enunciado en mayúsculas partido en «ESTADO DE ALARMA…» es enunciado, no una anulación mal escrita.
+        if (current == "TITULO" && ESTADO_WITHOUT_COLON.containsMatchIn(trimmed) && !recuerdaAAnulada(trimmed)) {
+            clavesComoTexto += trimmed
+            result.getValue("TITULO").append('\n').append(trimmed)
+            continue
         }
         // Una línea que PARECE ESTADO/MOTIVO_ANULACION/ANULADA pero no es un campo con `:` ASCII
         // jamás se pega como continuación: la anulación se perdería sin que nadie lo viera.
@@ -588,5 +714,6 @@ private fun extractFields(block: String): FieldScan {
         duplicados = duplicados.toList(),
         posiblePaginaEnTexto = posiblePagina,
         estadoSinDosPuntos = estadoSinDosPuntos.toList(),
+        clavesComoTexto = clavesComoTexto.toList(),
     )
 }

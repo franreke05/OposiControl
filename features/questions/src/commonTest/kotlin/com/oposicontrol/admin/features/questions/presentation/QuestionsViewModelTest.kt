@@ -748,6 +748,54 @@ class QuestionsViewModelTest {
         )
     }
 
+    /** Petición 6: la imagen del enunciado vale en una ráfaga, pide texto alternativo y no bloquea el tipo. */
+    @Test
+    fun theStatementImageIsOfferedForAnyTypeAndNeedsAnAlternativeText() = runTest {
+        val repository = FakeQuestionsRepository(
+            listResult = AppResult.Success(listOf(listItem())),
+            detailResult = AppResult.Success(immersiveDetail().copy(type = QuestionType.RAFAGA, resources = emptyList())),
+        )
+        val viewModel = openImmersiveQuestion(repository)
+        assertFalse(viewModel.state.value.canAttachResources())
+        assertTrue(viewModel.state.value.canEditStatementImage())
+
+        viewModel.dispatch(QuestionsIntent.RequestStatementImage)
+        viewModel.dispatch(QuestionsIntent.PickResourceFile(QuestionResourceFile(fileName = "ecg.png", mimeType = "image/png", bytes = byteArrayOf(1))))
+        viewModel.dispatch(QuestionsIntent.ConfirmAddResource)
+        advanceUntilIdle()
+        assertTrue(repository.uploadedResources.isEmpty(), "sin texto alternativo no se sube")
+
+        viewModel.dispatch(QuestionsIntent.UpdateResourceDescription("Un electrocardiograma"))
+        viewModel.dispatch(QuestionsIntent.ConfirmAddResource)
+        advanceUntilIdle()
+        val draft = repository.uploadedResources.single().second
+        assertTrue(draft.isStatementImage)
+        assertEquals("Un electrocardiograma", draft.description)
+    }
+
+    /** Petición 3: pasar a tres opciones quita la D; si era la correcta hay que elegir otra. */
+    @Test
+    fun aQuestionCanHaveThreeOptionsAndGoBackToFour() = runTest {
+        val repository = FakeQuestionsRepository(
+            listResult = AppResult.Success(listOf(listItem())),
+            detailResult = AppResult.Success(immersiveDetail().copy(options = "ABCD".mapIndexed { i, l ->
+                QuestionOption(id = "o$l", questionId = "q-1", label = "$l", content = "Texto $l", isCorrect = l == 'D', sortOrder = i)
+            })),
+        )
+        val viewModel = openImmersiveQuestion(repository)
+        viewModel.dispatch(QuestionsIntent.SetOptionCount(3))
+        advanceUntilIdle()
+        assertEquals(listOf("A", "B", "C"), viewModel.state.value.draftOptions.map { it.label })
+        assertFalse(viewModel.state.value.isDraftValid(), "la correcta era la D")
+        viewModel.dispatch(QuestionsIntent.SetCorrectOption("B"))
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.isDraftValid())
+        viewModel.dispatch(QuestionsIntent.SetOptionCount(4))
+        advanceUntilIdle()
+        assertEquals("ABCD", viewModel.state.value.draftOptions.joinToString("") { it.label })
+        assertFalse(viewModel.state.value.isDraftValid(), "la D nueva está vacía")
+    }
+
     /** Un tipo de archivo va por la ruta multipart, con el id de idempotencia. */
     @Test
     fun addingAFileResourceUploadsItWithAStableId() = runTest {
@@ -1108,10 +1156,11 @@ class QuestionResourceFormTest {
             id = "q-1", code = "P", type = QuestionType.INMERSIVA, statement = "s", options = emptyList(),
             explanation = "", source = "", active = true, difficulty = "media", resources = emptyList(),
         )
-        assertTrue(base.lacksRequiredAudio(), "sin recursos")
-        assertTrue(base.copy(resources = listOf(resource(QuestionResourceType.IMAGE))).lacksRequiredAudio(), "sólo imagen")
-        assertFalse(base.copy(resources = listOf(resource(QuestionResourceType.AUDIO))).lacksRequiredAudio(), "con audio")
-        assertFalse(base.copy(type = QuestionType.RAFAGA).lacksRequiredAudio(), "una ráfaga no pide audio")
+        assertTrue(base.lacksRequiredMedia(), "sin recursos")
+        assertTrue(base.copy(resources = listOf(resource(QuestionResourceType.IMAGE))).lacksRequiredMedia(), "sólo imagen")
+        assertFalse(base.copy(resources = listOf(resource(QuestionResourceType.AUDIO))).lacksRequiredMedia(), "con audio")
+        assertFalse(base.copy(resources = listOf(resource(QuestionResourceType.VIDEO))).lacksRequiredMedia(), "con vídeo (petición 0)")
+        assertFalse(base.copy(type = QuestionType.RAFAGA).lacksRequiredMedia(), "una ráfaga no pide audio")
     }
 
     private fun file() = QuestionResourceFile(fileName = "a.png", mimeType = "image/png", bytes = byteArrayOf(1))
@@ -1133,6 +1182,21 @@ class QuestionResourceFormTest {
                 "$kind sin título",
             )
         }
+    }
+
+    /** Petición 0: más de 50 MB se rechaza antes de subir, diciendo cuánto pesa; 50 MB justos pasan. */
+    @Test
+    fun aFileOverTheLimitIsRejectedBeforeUploadingWithItsSize() {
+        val mb = 1024 * 1024
+        val grande = QuestionResourceFile(fileName = "clase.mp4", mimeType = "video/mp4", bytes = ByteArray(82 * mb - 10))
+        val justo = QuestionResourceFile(fileName = "clase.mp4", mimeType = "video/mp4", bytes = ByteArray(50 * mb))
+
+        assertEquals(
+            "Este vídeo pesa 82 MB; el máximo es 50 MB.",
+            QuestionResourceForm(kind = QuestionResourceKind.VIDEO, title = "Clase", file = grande).validationError(),
+        )
+        assertEquals(null, QuestionResourceForm(kind = QuestionResourceKind.VIDEO, title = "Clase", file = justo).validationError())
+        assertEquals("MP4, máximo 50 MB", QuestionResourceKind.VIDEO.formatHint())
     }
 
     @Test

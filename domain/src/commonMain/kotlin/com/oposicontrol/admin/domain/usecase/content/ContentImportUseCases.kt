@@ -4,6 +4,7 @@ import com.oposicontrol.admin.core.common.result.AppError
 import com.oposicontrol.admin.core.common.result.AppResult
 import com.oposicontrol.admin.core.common.result.map
 import com.oposicontrol.admin.domain.model.ContentImportBatch
+import com.oposicontrol.admin.domain.model.ContentImportLinkAllResult
 import com.oposicontrol.admin.domain.model.ContentImportStagingItem
 import com.oposicontrol.admin.domain.model.IMPORT_ANNULMENT_REASON_MAX_LENGTH
 import com.oposicontrol.admin.domain.model.stagingCompletenessProblem
@@ -78,6 +79,14 @@ class PublishContentImportBatchUseCase(private val repository: ContentImportRepo
     suspend operator fun invoke(batchId: String, confirmExamPublished: Boolean = false): AppResult<ContentImportBatch> {
         if (batchId.isBlank()) return AppResult.Failure(AppError.Validation("Selecciona un lote."))
         return repository.publishImportBatch(batchId, confirmExamPublished)
+    }
+}
+
+/** «Vincular todas las duplicadas del banco» en una sola llamada. */
+class LinkAllImportDuplicatesUseCase(private val repository: ContentImportRepository) {
+    suspend operator fun invoke(batchId: String): AppResult<ContentImportLinkAllResult> {
+        if (batchId.isBlank()) return AppResult.Failure(AppError.Validation("Selecciona un lote."))
+        return repository.linkAllDuplicates(batchId)
     }
 }
 

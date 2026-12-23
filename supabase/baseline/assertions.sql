@@ -2489,8 +2489,11 @@ begin
 
   -- ---- publication / edit validation (C-O3, C-O4); the deferred check is forced to run now
   set constraints trg_preguntas_examen_official_rules, trg_examenes_official_rules immediate;
-  assert private.official_rules_problem(pg_temp.ex(2)) is null and private.official_rules_problem(pg_temp.ex(3)) = 'REEMPLAZO_NOT_ENOUGH_RESERVES' and private.official_rules_problem(pg_temp.ex(7)) = 'RESERVE_WITHOUT_MAIN', 'validation function';
-  perform pg_temp.expect_e(format($q$update public.preguntas_examen set anulada = true, motivo_anulacion = 'x' where examen_id = %L and pregunta_id = any (%L::uuid[])$q$, pg_temp.ex(8), array[pg_temp.q(8, 1), pg_temp.q(8, 3), pg_temp.q(8, 4)]), 'OFFICIAL_RULES_INVALID');
+  assert private.official_rules_problem(pg_temp.ex(2)) is null and private.official_rules_problem(pg_temp.ex(3)) is null and 'ANNULLED_WITHOUT_RESERVE' = any (private.official_rules_warnings(pg_temp.ex(3))) and private.official_rules_problem(pg_temp.ex(7)) = 'RESERVE_WITHOUT_MAIN', 'validation function';
+  -- 20261222100000: more annulled than reserves is a warning, no longer a block (undone at once: the cases below count on the original state)
+  update public.preguntas_examen set anulada = true, motivo_anulacion = 'x' where examen_id = pg_temp.ex(8) and pregunta_id = any (array[pg_temp.q(8, 1), pg_temp.q(8, 3), pg_temp.q(8, 4)]);
+  assert 'ANNULLED_WITHOUT_RESERVE' = any (private.official_rules_warnings(pg_temp.ex(8))), 'annulled without a reserve is warned';
+  update public.preguntas_examen set anulada = false, motivo_anulacion = null where examen_id = pg_temp.ex(8) and pregunta_id = any (array[pg_temp.q(8, 1), pg_temp.q(8, 3), pg_temp.q(8, 4)]);
   update public.preguntas_examen set anulada = true, motivo_anulacion = 'x' where examen_id = pg_temp.ex(8) and pregunta_id = pg_temp.q(8, 8);   -- an annulled reserve is accepted (skipped) with a warning
   assert 'ANNULLED_RESERVE_SKIPPED' = any (private.official_rules_warnings(pg_temp.ex(8))) and private.official_rules_problem(pg_temp.ex(8)) is null and public.admin_official_rules_check(pg_temp.ex(8)) ->> 'regla' = 'REEMPLAZO_POR_RESERVA', 'warning, not a block';
   update public.configuracion_v1 set valor_integer = 2 where clave = 'max_reservas_oficiales';
@@ -2499,8 +2502,9 @@ begin
   perform pg_temp.expect_e(format($q$update public.preguntas_examen set orden_reserva = 9 where examen_id = %L and pregunta_id = %L$q$, pg_temp.ex(8), pg_temp.q(8, 8)), 'OFFICIAL_RULES_INVALID');                 -- gaps
   update public.preguntas_examen set anulada = true, motivo_anulacion = 'x' where examen_id = pg_temp.ex(8) and pregunta_id = pg_temp.q(8, 3);   -- 2 annulled <= 3 reserves: accepted
   assert (select anulada from public.preguntas_examen where examen_id = pg_temp.ex(8) and pregunta_id = pg_temp.q(8, 3)), 'a valid annulment after publication is accepted';
-  update public.examenes set publicado_en = null where id = pg_temp.ex(3);
-  perform pg_temp.expect_e(format($q$update public.examenes set publicado_en = now() where id = %L$q$, pg_temp.ex(3)), 'OFFICIAL_RULES_INVALID');   -- publishing an invalid exam
+  update public.examenes set publicado_en = null where id in (pg_temp.ex(3), pg_temp.ex(7));
+  update public.examenes set publicado_en = now() where id = pg_temp.ex(3);   -- 20261222100000: annulled without a reserve can be published (warning)
+  perform pg_temp.expect_e(format($q$update public.examenes set publicado_en = now() where id = %L$q$, pg_temp.ex(7)), 'OFFICIAL_RULES_INVALID');   -- publishing an invalid exam
   perform pg_temp.expect_e(format($q$update public.examenes set penalizacion_num = 4, penalizacion_den = 3 where id = %L$q$, pg_temp.ex(0)), 'new row for relation "examenes" violates check constraint "examenes_penalizacion_chk"');
   perform pg_temp.expect_e(format($q$update public.examenes set regla_anuladas = 'OTRA' where id = %L$q$, pg_temp.ex(0)), 'new row for relation "examenes" violates check constraint "examenes_penalizacion_chk"');
   perform pg_temp.expect_e(format($q$insert into public.preguntas_examen (examen_id, pregunta_id, posicion, numero_en_examen, es_reserva, orden_reserva) values (%L, %L, 150, 150, true, null)$q$, pg_temp.ex(0), pg_temp.q(1, 1)),
@@ -3391,11 +3395,17 @@ begin
   perform pg_temp.st(6, 1, 'PRINCIPAL', 'n1'); perform pg_temp.st(6, 2, 'RESERVA', 'n2');
   perform pg_temp.expect_e(format('select public.admin_import_lote_preguntas(%L)', pg_temp.lot(6)), 'IMPORT_RESERVE_REQUIRES_OFFICIAL_EXAM');
 
-  -- ---- more annulled than reserves (the derived rule is REEMPLAZO because the lot brings a reserve): refused, nothing written
+  -- ---- more annulled than reserves: accepted with a warning since 20261222100000 (rolled back here: the next cases need exam 3 empty)
   perform pg_temp.mklot(7, 3, null);
   perform pg_temp.st(7, 1, 'PRINCIPAL', 'x1', true); perform pg_temp.st(7, 2, 'PRINCIPAL', 'x2', true); perform pg_temp.st(7, 3, 'PRINCIPAL', 'x3'); perform pg_temp.st(7, 4, 'RESERVA', 'x4');
-  perform pg_temp.expect_e(format('select public.admin_import_lote_preguntas(%L)', pg_temp.lot(7)), 'IMPORT_OFFICIAL_RULES_INVALID');
-  assert (select count(*) from public.preguntas_examen where examen_id = pg_temp.ex(3)) = 0, 'refused lot rolled back';
+  begin
+    r := public.admin_import_lote_preguntas(pg_temp.lot(7));
+    assert r -> 'avisos' ? 'ANNULLED_WITHOUT_RESERVE' and r ->> 'problema' is null, 'annulled without a reserve is warned: ' || r::text;
+    raise exception 'UNDO_LOT_7';
+  exception when raise_exception then
+    if sqlerrm <> 'UNDO_LOT_7' then raise; end if;
+  end;
+  assert (select count(*) from public.preguntas_examen where examen_id = pg_temp.ex(3)) = 0, 'lot 7 undone';
   -- an ANNULLED reserve is a warning, not a block
   perform pg_temp.mklot(8, 3, null);
   perform pg_temp.st(8, 1, 'PRINCIPAL', 'y1'); perform pg_temp.st(8, 2, 'RESERVA', 'y2', true);
@@ -3701,8 +3711,10 @@ begin
          = '1:false:-,2:false:-,3:false:-,4:false:-,5:true:1,6:true:2', 'reserves 1..R after the mains, mains untouched';
   assert (select numero_en_examen from public.preguntas_examen where examen_id = pg_temp.ex(1) and pregunta_id = pg_temp.q(1, 5)) = 5, 'the official question number never changes';
   perform public.admin_set_exam_question_flags(adm, pg_temp.ex(1), pg_temp.q(1, 3), true, 'tribunal', false, null);
-  perform pg_temp.expect_e(format($q$select public.admin_set_exam_question_flags(%L, %L, %L, true, 'tribunal', false, null)$q$, adm, pg_temp.ex(1), pg_temp.q(1, 4)), 'FLAGS_OFFICIAL_RULES_INVALID');
-  assert not (select anulada from public.preguntas_examen where examen_id = pg_temp.ex(1) and pregunta_id = pg_temp.q(1, 4)), 'more annulled than reserves: refused and rolled back';
+  -- 20261222100000: more annulled than reserves is accepted with a warning (undone at once: the cases below count on the original state)
+  r := public.admin_set_exam_question_flags(adm, pg_temp.ex(1), pg_temp.q(1, 4), true, 'tribunal', false, null);
+  assert r -> 'avisos' ? 'ANNULLED_WITHOUT_RESERVE' and r -> 'problema' = 'null'::jsonb, 'more annulled than reserves: warned, not refused';
+  perform public.admin_set_exam_question_flags(adm, pg_temp.ex(1), pg_temp.q(1, 4), false, null, false, null);
   -- an annulled reserve is allowed (warned) as long as the active reserves still cover the annulled mains
   perform public.admin_set_exam_question_flags(adm, pg_temp.ex(1), pg_temp.q(1, 3), false, null, false, null);
   r := public.admin_set_exam_question_flags(adm, pg_temp.ex(1), pg_temp.q(1, 6), true, 'anulada', true, 2);
@@ -4881,4 +4893,31 @@ begin
   assert v is null, 'HF1: invoker trigger calls a function service_role cannot execute: ' || v;
   raise notice 'OK HF1 servicios as service_role';
 end $hf1v$;
+rollback;
+
+-- SI-1.4 (20261119100000_v1_client_write_revoke_baseline): un cliente NO escribe directo en el contenido; service_role si.
+begin;
+insert into public.especialidades (id, codigo, nombre, slug, activa) values ('e1000000-0000-0000-0000-0000000000f1','SIW','SIW','siw',true);
+insert into public.comunidades_autonomas (id, codigo, nombre, slug) values ('c1000000-0000-0000-0000-0000000000f1','SIW','SIW','siw');
+set local role authenticated;
+do $siw$ declare v_state text; v_msg text; begin
+  begin
+    insert into public.examenes (id, codigo_examen, especialidad_id, comunidad_id, titulo, tipo_examen, tipo_acceso)
+    values ('e4000000-0000-0000-0000-0000000000f1','SIW-AUTH','e1000000-0000-0000-0000-0000000000f1','c1000000-0000-0000-0000-0000000000f1','x','rafaga','gratuito');
+  exception when others then get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text;
+  end;
+  -- 42501 por PRIVILEGIO (no por RLS, que tambien da 42501 con otro mensaje): el grant ya no existe.
+  assert v_state = '42501' and v_msg = 'permission denied for table examenes',
+    'authenticated INSERT examenes must be 42501 permission denied, got ' || coalesce(v_state, 'no error') || ' ' || coalesce(v_msg, '');
+end $siw$;
+reset role;
+set local role service_role;
+insert into public.examenes (id, codigo_examen, especialidad_id, comunidad_id, titulo, tipo_examen, tipo_acceso)
+values ('e4000000-0000-0000-0000-0000000000f2','SIW-SR','e1000000-0000-0000-0000-0000000000f1','c1000000-0000-0000-0000-0000000000f1','x','rafaga','gratuito');
+reset role;
+do $siw$ begin
+  assert (select count(*) from public.examenes where id in ('e4000000-0000-0000-0000-0000000000f1','e4000000-0000-0000-0000-0000000000f2')) = 1,
+    'only the service_role exam must exist';
+  raise notice 'OK SI-1.4 authenticated INSERT examenes = 42501, service_role INSERT = OK';
+end $siw$;
 rollback;

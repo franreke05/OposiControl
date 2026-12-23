@@ -30,6 +30,21 @@ $extra""".trimIndent()
     }
 
     @Test
+    fun threeOptionsOnlyWhenTheFileSaysSo() {
+        fun three(n: Int) = q(n).lines().filterNot { it.startsWith("D:") }.joinToString("\n")
+        val ok = parseQuestionBlocks("OPCIONES: 3\n" + three(1) + "\n" + three(2), "rafaga")
+        assertEquals(3, ok.numOpciones)
+        assertEquals(listOf("ABC", "ABC"), ok.preguntas.map { p -> p.opciones.joinToString("") { it.first } })
+        assertTrue(ok.bloquesConError.isEmpty(), ok.errores.toString())
+        val undeclared = parseQuestionBlocks(three(1), "rafaga")
+        assertEquals(listOf("D"), undeclared.errores.map { it.campo })
+        assertEquals(4, undeclared.numOpciones)
+        assertEquals(listOf("D"), parseQuestionBlocks("OPCIONES: 3\n" + q(1), "rafaga").errores.map { it.campo }, "a D that should not be there")
+        assertEquals(listOf("RESPUESTA"), parseQuestionBlocks("OPCIONES: 3\n" + three(1).replace("RESPUESTA: A", "RESPUESTA: D"), "rafaga").errores.map { it.campo })
+        assertEquals(listOf("3", "5"), parseQuestionBlocks("OPCIONES: 3\nOPCIONES: 5\n" + q(1), "rafaga").cabecerasOpciones)
+    }
+
+    @Test
     fun withoutMarkersEverythingIsMain() {
         val r = parseQuestionBlocks(q(1) + "\n" + q(2), "rafaga")
         assertEquals(emptyList(), r.codigosExamen)
@@ -62,5 +77,30 @@ $extra""".trimIndent()
     fun theHeaderIsOnlyReadBeforeTheFirstQuestion() {
         val r = parseQuestionBlocks(q(1, "FUENTE: x\nCODIGO_EXAMEN: SNEAK-9"), "rafaga")
         assertEquals(emptyList(), r.codigosExamen)
+    }
+
+    private fun withTarget(block: String, target: String) = block.trimEnd() + "\nSUSTITUYE_A: $target\n"
+
+    @Test
+    fun aReserveNamesTheQuestionItReplacesByItsPlaceInTheFile() {
+        val annulled = q(2).trimEnd() + "\nESTADO: ANULADA\nMOTIVO_ANULACION: tribunal\n"
+        val r = parseQuestionBlocks(q(1) + "\n" + annulled + "\n--- BLOQUE: RESERVA ---\n" + withTarget(q(3), "2") + "\n" + q(4), "rafaga")
+        assertEquals(emptyList(), r.errores)
+        assertEquals(listOf(null, null, 2, null), r.preguntas.map { it.sustituyeA })
+        assertEquals(null, r.preguntas[2].advertencia)
+        val notAnnulled = parseQuestionBlocks(q(1) + "\n--- BLOQUE: RESERVA ---\n" + withTarget(q(2), "1"), "rafaga")
+        assertEquals(reserveTargetNotAnnulledWarning(1), notAnnulled.preguntas[1].advertencia)
+    }
+
+    @Test
+    fun aTargetThatCannotBeReplacedIsAnErrorOfThatRowOnly() {
+        for (bad in listOf("9", "3", "0", "-1", "veinte", "")) {
+            val r = parseQuestionBlocks(q(1) + "\n--- BLOQUE: RESERVA ---\n" + withTarget(q(2), bad) + "\n" + q(3), "rafaga")
+            assertEquals(listOf("SUSTITUYE_A"), r.errores.map { it.campo }, bad)
+            assertEquals(2, r.preguntas.size, bad)
+        }
+        assertEquals("SUSTITUYE_A", parseQuestionBlocks(withTarget(q(1), "1"), "rafaga").errores.single().campo, "a main question")
+        val twice = parseQuestionBlocks(q(1) + "\n--- BLOQUE: RESERVA ---\n" + withTarget(q(2), "1") + "\n" + withTarget(q(3), "1"), "rafaga")
+        assertEquals(listOf(2, 3), twice.errores.map { it.numero })
     }
 }

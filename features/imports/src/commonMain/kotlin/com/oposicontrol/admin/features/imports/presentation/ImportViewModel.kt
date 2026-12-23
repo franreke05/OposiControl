@@ -7,6 +7,7 @@ import com.oposicontrol.admin.core.common.result.AppError
 import com.oposicontrol.admin.core.common.result.AppResult
 import com.oposicontrol.admin.domain.model.ContentImportStagingItem
 import com.oposicontrol.admin.domain.usecase.content.GetContentImportBatchUseCase
+import com.oposicontrol.admin.domain.usecase.content.LinkAllImportDuplicatesUseCase
 import com.oposicontrol.admin.domain.usecase.content.ListContentImportBatchesUseCase
 import com.oposicontrol.admin.domain.usecase.content.ObserveAllExamsUseCase
 import com.oposicontrol.admin.domain.usecase.content.PublishContentImportBatchUseCase
@@ -38,6 +39,7 @@ class ImportViewModel(
     private val updateStagingUseCase: UpdateContentImportStagingUseCase,
     private val publishBatchUseCase: PublishContentImportBatchUseCase,
     private val skipStagingUseCase: SkipContentImportStagingUseCase,
+    private val linkAllUseCase: LinkAllImportDuplicatesUseCase,
 ) : MviViewModel<ImportState, ImportIntent>(
     initialState = ImportState(),
     dispatcherProvider = dispatcherProvider,
@@ -69,6 +71,7 @@ class ImportViewModel(
                     reviewSearch = "",
                     selectedStagingId = null,
                     editDraft = null,
+                    showLinkAllConfirm = false,
                     actionState = UiAsync.Idle,
                 )
             }
@@ -89,6 +92,12 @@ class ImportViewModel(
             )
             is ImportIntent.LinkStagingToExisting -> linkToExisting(intent.item)
             is ImportIntent.UnlinkStaging -> unlinkFromExisting(intent.item)
+            is ImportIntent.KeepAsRepeat -> markRepeat(intent.item, repeat = true)
+            is ImportIntent.UndoRepeat -> markRepeat(intent.item, repeat = false)
+
+            ImportIntent.LinkAllDuplicates -> updateState { it.copy(showLinkAllConfirm = it.actionState !is UiAsync.Loading) }
+            ImportIntent.DismissLinkAll -> updateState { it.copy(showLinkAllConfirm = false) }
+            ImportIntent.ConfirmLinkAll -> linkAll()
 
             ImportIntent.PublishBatch -> publishBatch(confirmExamPublished = false)
             ImportIntent.ConfirmPublishOnPublishedExam -> {
@@ -213,6 +222,35 @@ class ImportViewModel(
             "Vínculo deshecho: la fila vuelve a estar pendiente de resolver.",
             keepEditorOpen = true,
         )
+    }
+
+    /** Como [linkToExisting], con la fila GUARDADA: aprobar sin vínculo y con (o sin) la marca de repetición. */
+    private suspend fun markRepeat(item: ContentImportStagingItem, repeat: Boolean) = updateStagingRow(
+        storedRow(item).copy(parseStatus = "aprobada", linkQuestionId = null, deliberateRepeat = repeat),
+        if (repeat) "Se mantendrán las dos. $IMPORT_REPEAT_NOTE" else "La fila vuelve a estar pendiente de resolver.",
+        keepEditorOpen = true,
+    )
+
+    /**
+     * «Vincular todas»: una sola llamada, todo o nada, y el lote releído que devuelve el servidor sustituye al de pantalla.
+     * El editor se cierra: su borrador podría ser de una fila que acaba de cambiar.
+     */
+    private suspend fun linkAll() {
+        updateState { it.copy(showLinkAllConfirm = false) }
+        if (currentState().actionState is UiAsync.Loading) return
+        val batch = (currentState().activeBatch as? UiAsync.Success)?.value ?: return
+        updateState { it.copy(actionState = UiAsync.Loading) }
+        when (val result = linkAllUseCase(batch.id)) {
+            is AppResult.Failure -> updateState { it.copy(actionState = UiAsync.Error(result.error)) }
+            is AppResult.Success -> updateState {
+                it.copy(
+                    activeBatch = UiAsync.Success(result.value.batch),
+                    selectedStagingId = null,
+                    editDraft = null,
+                    actionState = UiAsync.Success(importLinkAllSummary(result.value)),
+                )
+            }
+        }
     }
 
     private fun storedRow(item: ContentImportStagingItem): ContentImportStagingItem =

@@ -61,6 +61,8 @@ data class QuestionResourceDraft(
     val title: String,
     val description: String = "",
     val position: Int? = null,
+    /** La imagen del enunciado; entonces [description] (el texto alternativo) es obligatoria. */
+    val isStatementImage: Boolean = false,
 )
 
 /**

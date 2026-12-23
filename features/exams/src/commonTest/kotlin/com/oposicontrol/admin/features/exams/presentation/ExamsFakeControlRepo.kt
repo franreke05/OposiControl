@@ -79,6 +79,7 @@ internal class ExamsFakeControlRepo(
                         annulmentReason = draft.reason.ifBlank { null }.takeIf { draft.annulled },
                         isReserve = draft.isReserve,
                         reserveOrder = draft.order.toIntOrNull().takeIf { draft.isReserve },
+                        replacesId = draft.replacesId.takeIf { draft.isReserve },
                     )
                 }
             },

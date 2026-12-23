@@ -7,6 +7,7 @@ import com.oposicontrol.admin.domain.model.ExamType
 import com.oposicontrol.admin.domain.model.QuestionDetail
 import com.oposicontrol.admin.domain.model.QuestionResource
 import com.oposicontrol.admin.domain.model.QuestionResourceType
+import com.oposicontrol.admin.domain.model.supportResources
 import com.oposicontrol.admin.domain.model.QuestionType
 import com.oposicontrol.admin.domain.repository.QuestionActiveFilter
 
@@ -353,7 +354,7 @@ fun questionSaveBar(state: QuestionsState): QuestionSaveBar {
         QuestionSaveTone.SAVING -> if (creating) "Creando la pregunta…" else "Guardando los cambios…"
         QuestionSaveTone.ERROR -> (state.saveState as UiAsync.Error).error.message
         QuestionSaveTone.DIRTY -> when {
-            !valid -> "Revisa el enunciado, las cuatro opciones y cuál es la correcta."
+            !valid -> "Revisa el enunciado, las opciones y cuál es la correcta."
             creating -> "Esta pregunta todavía no existe. Se creará al guardar."
             else -> "Hay cambios sin guardar en esta pregunta."
         }
@@ -396,19 +397,7 @@ fun questionCorrectAnswerLabel(state: QuestionsState): String? =
 fun questionCorrectAnswerNote(state: QuestionsState): String =
     questionCorrectAnswerLabel(state)
         ?.let { "La respuesta correcta es la opción $it." }
-        ?: "Marca cuál de las cuatro es la respuesta correcta."
-
-/**
- * Editar opciones depende de una RPC que hoy no está (P0-5).
- *
- * La UI NO se bloquea por eso: `updateQuestion(optionsChanged = false)` sí guarda
- * enunciado, tipo, explicación, fuente y estado. Lo que se dice es la verdad
- * concreta — si tocas las opciones, ese guardado puede volver rechazado — y el
- * rechazo se enseña como error, no como éxito.
- */
-const val QUESTION_OPTIONS_RISK_NOTE: String =
-    "Cambiar las opciones o la respuesta correcta depende de una operación del servidor que hoy " +
-        "puede rechazar el guardado. El resto de campos sí se guardan."
+        ?: "Marca cuál es la respuesta correcta."
 
 // ---------------------------------------------------------------------------
 // Explicación — por tipo
@@ -498,7 +487,7 @@ fun questionTypeLockReason(state: QuestionsState): String? {
     if (state.isCreating) return null
     if (state.knownExamLinks().isNotEmpty()) return "Con exámenes vinculados no se puede cambiar el tipo. Quítala antes de esos exámenes."
     val detail = (state.detail as? UiAsync.Success)?.value ?: return null
-    if (detail.type == QuestionType.INMERSIVA && detail.resources.isNotEmpty()) {
+    if (detail.type == QuestionType.INMERSIVA && detail.resources.supportResources().isNotEmpty()) {
         return "Una pregunta inmersiva con recursos no puede cambiar de tipo. Quita antes sus recursos."
     }
     return null
@@ -576,19 +565,24 @@ fun questionResourceFormatLabel(mimeType: String?): String? {
     }
 }
 
+/** Aviso del panel mientras la app no pinte la imagen junto al enunciado. */
+const val QUESTION_STATEMENT_IMAGE_NOTICE: String =
+    "La app OposiBot todavía no la enseña junto al enunciado: no publiques preguntas que dependan de la imagen hasta que se adapte."
+
 const val QUESTION_RESOURCES_EMPTY: String = "Esta pregunta no tiene recursos vinculados."
 
-/** Lo que se dice de una inmersiva sin audio: se guarda, pero el servidor no la deja usar. */
+/** Lo que se dice de una inmersiva sin audio ni vídeo: se guarda, pero el servidor no la deja usar. */
 const val QUESTION_IMMERSIVE_NEEDS_AUDIO: String =
-    "Sin al menos un audio esta pregunta se queda guardada pero no se puede usar: " +
-        "no puede entrar en un examen ni publicarse. Añade un audio."
+    "Sin al menos un audio o un vídeo esta pregunta se queda guardada pero no se puede usar: " +
+        "no puede entrar en un examen ni publicarse. Añade un audio o un vídeo."
 
 /**
- * Una inmersiva es utilizable sólo con al menos un audio. Regla del servidor
- * (`QUESTION_IMMERSIVE_REQUIRES_AUDIO`); aquí se calcula para avisarlo en pantalla.
+ * Una inmersiva es utilizable con al menos un audio o un vídeo (petición 0). Regla del
+ * servidor (`QUESTION_IMMERSIVE_REQUIRES_AUDIO`); aquí se calcula para avisarlo en pantalla.
  */
-fun QuestionDetail.lacksRequiredAudio(): Boolean =
-    type == QuestionType.INMERSIVA && resources.none { it.type == QuestionResourceType.AUDIO }
+fun QuestionDetail.lacksRequiredMedia(): Boolean =
+    type == QuestionType.INMERSIVA &&
+        resources.none { it.type == QuestionResourceType.AUDIO || it.type == QuestionResourceType.VIDEO }
 
 // ---------------------------------------------------------------------------
 // Matriz de honestidad — la UI se pinta desde aquí

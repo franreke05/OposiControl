@@ -351,8 +351,16 @@ internal fun Application.installBackendStatusPages() {
         // IllegalArgumentException: sin este handler caía en el catch-all y cada
         // payload inválido de cualquier endpoint devolvía un 500 con el nombre de
         // la clase interna esperada. Es un 400 del cliente, y no se filtra el DTO.
-        exception<BadRequestException> { call, _ ->
-            call.respondErrorEnvelope(CanonicalErrorCode.MALFORMED_BODY)
+        exception<BadRequestException> { call, cause ->
+            // C4: con el decodificador ESTRICTO del plano admin un campo que el contrato no declara es 400 VALIDATION
+            // `{campo, UNKNOWN_FIELD}` (no un "cuerpo mal formado" generico). kotlinx corta en el PRIMER campo desconocido.
+            val unknown = unknownJsonFieldOf(cause)
+            if (unknown != null) {
+                val error = validationError(ErrorIssue(unknown, CanonicalIssue.UNKNOWN_FIELD))
+                call.respondErrorEnvelope(error.status, error.errorCode, error.message, error.details)
+            } else {
+                call.respondErrorEnvelope(CanonicalErrorCode.MALFORMED_BODY)
+            }
         }
         // Ktor responde 415 sin cuerpo cuando ningun conversor acepta el Content-Type.
         status(HttpStatusCode.UnsupportedMediaType) { call, _ ->
@@ -516,6 +524,39 @@ internal fun Application.installBackendStatusPages() {
     }
 }
 
+/**
+ * C4 (seguridad sin MFA): Json de los cuerpos del plano admin. Igual que el de la aplicacion para RESPONDER (sin nulos
+ * explicitos, sin pretty print), pero ESTRICTO al recibir: un campo que el DTO no declara es 400 VALIDATION UNKNOWN_FIELD en
+ * vez de ignorarse en silencio (un cliente equivocado o un intento de colar columnas no pasa desapercibido). Solo afecta a
+ * las escrituras (las lecturas no tienen cuerpo). Auditado 2026-11-19: ningun cuerpo que manda el panel Control lleva campos
+ * que su DTO no declare. Se instala como ContentNegotiation de la ruta `gateway-auth` ([installControlRoutes]).
+ */
+internal val AdminStrictRequestJson = Json {
+    ignoreUnknownKeys = false
+    explicitNulls = false
+    prettyPrint = false
+}
+
+private val UNKNOWN_JSON_KEY = Regex("unknown key '([^']{1,128})'")
+private val SAFE_JSON_FIELD_NAME = Regex("^[A-Za-z][A-Za-z0-9_]{0,63}$")
+
+/** El campo desconocido que hizo fallar la decodificacion estricta (en la cadena de causas), o `null`. Nunca repite basura. */
+internal fun unknownJsonFieldOf(cause: Throwable): String? {
+    var current: Throwable? = cause
+    var depth = 0
+    while (current != null && depth < 8) {
+        if (current is SerializationException) {
+            UNKNOWN_JSON_KEY.find(current.message.orEmpty())?.let { match ->
+                val key = match.groupValues[1]
+                return if (SAFE_JSON_FIELD_NAME.matches(key)) key else "(desconocido)"
+            }
+        }
+        current = current.cause
+        depth++
+    }
+    return null
+}
+
 fun Application.module() {
     val json = Json {
         ignoreUnknownKeys = true
@@ -526,10 +567,17 @@ fun Application.module() {
     val consumerOnly = serverProfile == ServerProfile.CONSUMER
     // `control` no monta ninguna ruta de consumidor: no construye el runtime de auth (ni exige Valkey/GoTrue). `bot` y
     // `consumer` lo exigen; `combined` lo monta solo si esta configurado (historico).
+    // SEC-V1-10: deny-list de sesiones en el MISMO Valkey que el limitador del perfil (SessionRevocation.kt). Falla cerrado.
+    val sessionRevocations = sessionRevocationStoreFromEnvironment(serverProfile)
+    sessionRevocations?.let { store -> monitor.subscribe(ApplicationStopped) { runCatching { store.close() } } }
     val authRuntime = if (serverProfile == ServerProfile.CONTROL) {
         null
     } else {
-        OposiBotsAuthRuntime.fromEnvironment(json, required = consumerOnly || serverProfile == ServerProfile.BOT)
+        OposiBotsAuthRuntime.fromEnvironment(
+            json,
+            required = consumerOnly || serverProfile == ServerProfile.BOT,
+            sessionRevocations = sessionRevocations,
+        )
     }
     // MASTER-ARCH-008: cierre ordenado de los recursos del runtime de auth (Valkey, HttpClient) al parar.
     authRuntime?.let { runtime -> monitor.subscribe(ApplicationStopped) { runtime.close() } }
@@ -542,9 +590,9 @@ fun Application.module() {
         null
     }
     // V1 wave 2: generacion diaria del reto + reintento de OT diferidos (ambos idempotentes y bajo cerrojo consultivo en la base; apagado con CHALLENGE_JOB_SECONDS=0).
-    // CAND-03: solo donde se montan las rutas del Bot (bot, combined); nunca en consumer ni control.
-    if (serverProfile.runsBotJobs) {
-        TransportEconomyUpstream.fromEnvironment()?.let { upstream ->
+    // PS/B7 (sustituye a CAND-03): solo en control (y combined) salvo CHALLENGE_JOB_ENABLED; con su propio timeout >= 35 s.
+    if (DailyChallengeJob.runsOn(serverProfile)) {
+        SupabaseRequestTransport.fromEnvironment(requestTimeout = DailyChallengeJob.requestTimeoutFrom())?.let(::TransportEconomyUpstream)?.let { upstream ->
             val images = ForoImageService.fromEnvironment()
             val job = DailyChallengeJob.start(this, upstream, DailyChallengeJob.intervalFrom(), { message -> log.warn(message) }) { var rounds = 0; do { val purged = images?.sweep(50) ?: 0; rounds++ } while (purged >= 50 && rounds < 4) }
             monitor.subscribe(ApplicationStopped) { job?.cancel() }
@@ -576,7 +624,7 @@ fun Application.module() {
     val appV1Gateway = AppV1Gateway.fromEnvironment(json)
         ?: error(missingSupabaseConfigurationMessage("servir app API V1 desde Ktor"))
     val supabaseUrl = System.getenv("SUPABASE_URL")?.trimEnd('/').orEmpty()
-    val jwtVerifier = SupabaseJwtVerifier(supabaseUrl, json)
+    val jwtVerifier = SupabaseJwtVerifier(supabaseUrl, json, revocationCheck = sessionRevocations?.let { it::isRevoked })
     // MASTER6-AUTH-008: precarga del JWKS de mejor esfuerzo, fuera del arranque (pool IO, acotada por JWKS_FETCH_TIMEOUT):
     // la primera rafaga de peticiones ya no encuentra la cache vacia.
     if (supabaseUrl.isNotBlank()) launch(kotlinx.coroutines.Dispatchers.IO) { jwtVerifier.warmUp() }
@@ -662,6 +710,8 @@ fun Application.module() {
         // E2: `Idempotency-Key` opcional de respuesta de soporte y advertencia de moderacion (mismo almacen que noticias).
         adminIdempotencyStore = if (serverProfile.mountsControl) PostgrestIdempotencyStore.fromEnvironment() else null,
         admissionSettings = if (serverProfile.mountsBot) AdmissionSettings.fromEnvironment() else AdmissionSettings(enabled = false),
+        sessionRevocations = sessionRevocations,
+        adminIpAllowlist = if (serverProfile.mountsControl) AdminIpAllowlist.fromEnvironment() else AdminIpAllowlist.DISABLED,
     )
     configureServerProfile(serverProfile, json, routingDeps)
 }
@@ -673,7 +723,8 @@ fun Application.module() {
 internal fun Application.configureServerProfile(profile: ServerProfile, json: Json, deps: CombinedRoutingDeps) {
     require(profile != ServerProfile.CONSUMER) { "consumer se configura con configureConsumerAuthOnly" }
     install(ContentNegotiation) {
-        json(json)
+        // C4: mismo Json laxo de siempre; estricto SOLO al recibir dentro de la ruta `gateway-auth` (strictAdminJsonBodies).
+        register(io.ktor.http.ContentType.Application.Json, AdminAwareJsonConverter(json))
     }
     // Observability foundation (Observability.kt): request correlation, logs
     // estrategicos, health/readiness. No toca OposiBot -- ver KDoc del archivo.
@@ -758,6 +809,10 @@ internal class CombinedRoutingDeps(
     internal val adminIdempotencyStore: IdempotencyStore? = null,
     /** CERT-LOAD-1000: admision y plazo del perfil bot (AdmissionControl.kt). Pruebas: defectos; produccion: entorno. */
     internal val admissionSettings: AdmissionSettings = AdmissionSettings(),
+    /** SEC-V1-10: deny-list de sesiones (baja de cuenta en control). `null` = sin lista (pruebas, desarrollo sin limitador). */
+    internal val sessionRevocations: SessionRevocationStore? = null,
+    /** C4: lista opcional de IPs del plano admin. Pruebas: desactivada; produccion: `ADMIN_IP_ALLOWLIST`. */
+    internal val adminIpAllowlist: AdminIpAllowlist = AdminIpAllowlist.DISABLED,
 )
 
 /** Perfil historico: todo. Conjunto de rutas identico al de siempre. */
@@ -859,6 +914,10 @@ internal fun Route.installControlRoutes(deps: CombinedRoutingDeps, includeIntern
     val gateway = contentGateway
     run {
         authenticate("gateway-auth") {
+            // C4: lista opcional de IPs del plano admin (ADMIN_IP_ALLOWLIST; vacia = desactivada). Ver AdminIpAllowlist.kt.
+            install(AdminIpAllowlistPlugin) { allowlist = deps.adminIpAllowlist }
+            // C4: cuerpos de escritura admin con Json ESTRICTO (campo desconocido = 400 VALIDATION UNKNOWN_FIELD).
+            strictAdminJsonBodies()
             // Confina el token estático a superficies legacy locales y exige rol
             // admin a cualquier JWT. Sustituye a un intercept en fase Plugins que
             // nunca llegaba a rechazar nada (ver AdminAuthorizationPlugin).
@@ -879,7 +938,7 @@ internal fun Route.installControlRoutes(deps: CombinedRoutingDeps, includeIntern
             // MASTER-OBS-002: el `sub` del JWT como actor de toda auditoría administrativa.
             installAdminAuditActor()
             adminRoutes(adminGateway, adminV1Gateway)
-            adminV1Routes(adminV1Gateway, deps.adminIdempotencyStore)
+            adminV1Routes(adminV1Gateway, deps.adminIdempotencyStore, deps.sessionRevocations)
             adminControlV1Routes(adminV1Gateway.controlV1)
             // FA11: noticias canonicas de administracion (D4-01..D4-11), mismo servicio que `/content/noticias*`.
             adminNewsRoutes(deps.newsRuntime)
@@ -1579,7 +1638,7 @@ internal class SupabaseContentGateway private constructor(
     private val serviceRoleKey: String,
     private val examResourcesBucket: String,
     private val json: Json,
-    private val client: HttpClient = newUpstreamHttpClient(),
+    private val client: HttpClient = sharedUpstreamHttpClient,
 ) {
     @Volatile
     private var storageBucketChecked = false
@@ -1913,34 +1972,9 @@ internal class SupabaseContentGateway private constructor(
         return saved.toDto()
     }
 
-    fun uploadRecurso(
-        preguntaId: String,
-        resourceId: String,
-        tipoRecurso: String,
-        titulo: String,
-        orden: Int,
-        file: BackendUploadedFile,
-    ): RecursoPreguntaDto {
-        val databaseType = tipoRecurso.toDatabaseResourceType()
-        validateResourceMime(databaseType, file.mimeType)
-        val objectPath = "questions/${preguntaId.toIntId()}/${resourceId.sanitizeStorageSegment()}-${file.fileName}"
-        storageUpload(objectPath, file.mimeType, file.bytes)
-        val publicUrl = storagePublicUrl(objectPath)
-        return saveRecurso(
-            preguntaId = preguntaId,
-            input = RecursoPreguntaDto(
-                id = resourceId,
-                preguntaId = preguntaId,
-                tipoRecurso = databaseType,
-                titulo = titulo.ifBlank { file.fileName },
-                url = publicUrl,
-                storagePath = objectPath,
-                publicUrl = publicUrl,
-                mimeType = file.mimeType,
-                orden = orden,
-            ),
-        )
-    }
+    // C7 (2026-11-19): retirado `uploadRecurso` (subida legacy a `exam-resources` con URL PUBLICA `/object/public/...`).
+    // Sin llamadores: su ruta `/content/preguntas/{id}/recursos/{rid}/upload` ya respondia 410 (retiredLegacyWriter) y el
+    // material de pregunta se sube por `POST /api/v1/admin/preguntas/{id}/recursos/archivo` (bucket privado + URL firmada).
 
     fun deleteRecurso(preguntaId: String, resourceId: String) {
         val resource = request(
@@ -1997,7 +2031,7 @@ internal class SupabaseContentGateway private constructor(
     private fun validatePregunta(pregunta: PreguntaDto) {
         require(pregunta.enunciado.isNotBlank()) { "La pregunta necesita enunciado." }
         if (pregunta.opciones.isNotEmpty()) {
-            require(pregunta.opciones.size == 4) { "Una pregunta tipo test debe tener exactamente 4 opciones." }
+            require(pregunta.opciones.size in 3..4) { "Una pregunta tipo test debe tener 3 o 4 opciones." }
             require(pregunta.opciones.count { it.esCorrecta } == 1) { "Una pregunta tipo test debe tener exactamente una opcion correcta." }
         }
     }
@@ -2006,40 +2040,6 @@ internal class SupabaseContentGateway private constructor(
         require(recurso.tipoRecurso in setOf("imagen", "audio", "video", "documento", "texto")) { "Tipo de recurso no valido." }
         require(recurso.url.isNotBlank() || !recurso.storagePath.isNullOrBlank() || !recurso.publicUrl.isNullOrBlank()) {
             "El recurso necesita una URL o ruta de archivo."
-        }
-    }
-
-    private fun validateResourceMime(tipoRecurso: String, mimeType: String) {
-        val valid = when (tipoRecurso) {
-            "imagen" -> mimeType.startsWith("image/")
-            "audio" -> mimeType.startsWith("audio/")
-            "video" -> mimeType.startsWith("video/")
-            "texto" -> mimeType.startsWith("text/")
-            "documento" -> mimeType.startsWith("application/") || mimeType.startsWith("text/")
-            else -> false
-        }
-        require(valid) { "Tipo MIME $mimeType no permitido para $tipoRecurso." }
-    }
-
-    private fun storageUpload(objectPath: String, mimeType: String, bytes: ByteArray) {
-        ensureStorageBucketExists()
-        val encodedPath = objectPath.split('/').joinToString("/") { it.urlEncode() }
-        val path = "/storage/v1/object/$examResourcesBucket/$encodedPath"
-        val builder = HttpRequest.newBuilder(URI.create("$supabaseUrl$path"))
-            .timeout(UPSTREAM_REQUEST_TIMEOUT)
-            .supabaseElevatedAuth(serviceRoleKey)
-            .header("Content-Type", mimeType)
-            .header("x-upsert", "true")
-        val response = try {
-            client.send(
-                builder.POST(HttpRequest.BodyPublishers.ofByteArray(bytes)).build(),
-                HttpResponse.BodyHandlers.ofString(),
-            )
-        } catch (e: Exception) {
-            throw IllegalStateException("Supabase Storage network error on upload: ${e::class.simpleName}: ${e.message}", e)
-        }
-        if (response.statusCode() !in 200..299) {
-            throw IllegalStateException("Supabase Storage upload -> ${response.statusCode()}: ${response.body().take(300)}")
         }
     }
 
@@ -2071,10 +2071,8 @@ internal class SupabaseContentGateway private constructor(
      * bucket ya existe en el entorno vivo y Storage responde 409 sin tocar nada;
      * la bomba es de despliegue, no de ejecución.
      *
-     * Ojo a la consecuencia que esto NO arregla: `storagePublicUrl` compone
-     * `/object/public/…`, que sobre un bucket privado da 404. La portada de
-     * examen sigue dependiendo de que su bucket sea público. Servir recursos
-     * privados necesita URL firmada, que aún no existe (EXAM-008).
+     * C7 (2026-11-19): la subida legacy que componia URLs PUBLICAS (`storagePublicUrl`, `/object/public/…`) se retiro;
+     * aqui solo queda el borrado de objetos antiguos.
      */
     private fun ensureStorageBucketExists() {
         if (storageBucketChecked) return
@@ -2094,11 +2092,6 @@ internal class SupabaseContentGateway private constructor(
             return
         }
         throw IllegalStateException("Supabase Storage bucket check -> ${response.statusCode()}: ${response.body().take(300)}")
-    }
-
-    private fun storagePublicUrl(objectPath: String): String {
-        val encodedPath = objectPath.split('/').joinToString("/") { it.urlEncode() }
-        return "$supabaseUrl/storage/v1/object/public/$examResourcesBucket/$encodedPath"
     }
 
     private fun request(method: String, path: String, body: String?, prefer: String? = null): String {

@@ -106,4 +106,5 @@ object BackendRoutes {
     fun adminV1ImportacionStaging(itemId: String): String = "/api/v1/admin/importaciones/staging/$itemId"
 
     fun adminV1ImportacionPublish(batchId: String): String = "/api/v1/admin/importaciones/$batchId/importar"
+    fun adminV1ImportacionLinkAll(batchId: String): String = "/api/v1/admin/importaciones/$batchId/vincular-duplicadas"
 }

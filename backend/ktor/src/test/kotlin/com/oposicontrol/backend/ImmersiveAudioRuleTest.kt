@@ -74,6 +74,23 @@ class ImmersiveAudioRuleTest {
         )
     }
 
+    /**
+     * Petición 0 (decisión de Francisco, 2026-12-22): un vídeo activo basta igual que un
+     * audio. El stub no filtra, así que se fija la consulta: vincular y publicar
+     * preguntan por los dos tipos.
+     */
+    @Test fun aVideoCountsAsMediaWhenLinkingAndPublishing() {
+        val upstream = CopyOnWriteArrayList<HttpRequest>()
+        val gateway = gatewayWith(upstream, tipo = "inmersiva", audio = true)
+
+        gateway.vincularPreguntaExamen(examenId, preguntaId, posicion = null)
+        runCatching { gateway.publicarExamen(examenId) }
+
+        val consultas = upstream.map { it.uri().toString() }.filter { it.contains("/rest/v1/recursos_pregunta") }
+        assertEquals(2, consultas.size, describeRequests(upstream))
+        assertTrue(consultas.all { it.contains("tipo_recurso=in.(audio,video)") }, consultas.toString())
+    }
+
     /** `preguntas_examen` va ANTES que `preguntas`: la segunda es prefijo de la primera. */
     private fun gatewayWith(upstream: MutableList<HttpRequest>, tipo: String, audio: Boolean): AdminV1Gateway =
         AdminV1Gateway.forTesting(

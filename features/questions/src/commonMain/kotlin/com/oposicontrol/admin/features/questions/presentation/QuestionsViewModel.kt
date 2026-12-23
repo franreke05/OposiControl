@@ -155,6 +155,10 @@ class QuestionsViewModel(
                     optionsDirty = true,
                 )
             }
+            is QuestionsIntent.SetOptionCount -> updateState {
+                val current = it.draftOptions.sortedBy { option -> option.sortOrder }
+                it.copy(draftOptions = (current + defaultDraftOptions().drop(current.size)).take(intent.count), dirty = true, optionsDirty = true)
+            }
             is QuestionsIntent.UpdateExplanation -> updateState { it.copy(draftExplanation = intent.value, dirty = true) }
             is QuestionsIntent.UpdateSource -> updateState { it.copy(draftSource = intent.value, dirty = true) }
             is QuestionsIntent.SetActive -> updateState { it.copy(draftActive = intent.active, dirty = true) }
@@ -171,10 +175,10 @@ class QuestionsViewModel(
             QuestionsIntent.DismissUnlinkConfirm -> updateState { it.copy(unlinkExamId = null) }
             QuestionsIntent.ConfirmUnlinkExam -> unlinkExam()
 
-            QuestionsIntent.RequestAddResource -> updateState {
+            QuestionsIntent.RequestAddResource, QuestionsIntent.RequestStatementImage -> updateState {
                 it.copy(
                     showResourceDialog = true,
-                    resourceForm = QuestionResourceForm(),
+                    resourceForm = QuestionResourceForm(statementImage = intent == QuestionsIntent.RequestStatementImage),
                     // UNA vez por alta: sobrevive a cada reintento hasta que el
                     // recurso exista o el diálogo se cierre.
                     resourceDraftId = randomUuid(),
@@ -390,7 +394,7 @@ class QuestionsViewModel(
                         detail = UiAsync.Success(detail),
                         draftStatement = detail.statement,
                         draftType = detail.type ?: QuestionType.RAZONADA,
-                        draftOptions = if (detail.options.size == 4) {
+                        draftOptions = if (detail.options.size in 3..4) {
                             detail.options.sortedBy { option -> option.sortOrder }
                         } else {
                             defaultDraftOptions()
@@ -544,7 +548,7 @@ class QuestionsViewModel(
                     isCreating = false,
                     draftStatement = detail.statement,
                     draftType = detail.type ?: QuestionType.RAZONADA,
-                    draftOptions = if (detail.options.size == 4) detail.options.sortedBy { o -> o.sortOrder } else defaultDraftOptions(),
+                    draftOptions = if (detail.options.size in 3..4) detail.options.sortedBy { o -> o.sortOrder } else defaultDraftOptions(),
                     draftExplanation = detail.explanation,
                     draftSource = detail.source,
                     draftActive = detail.active,
@@ -836,7 +840,7 @@ fun QuestionsState.isDraftValid(): Boolean {
     if (draftStatement.isBlank()) return false
     // KQ2-4: el examen inicial es opcional; la pregunta no tiene especialidad (M8).
     if (optionsDirty || isCreating) {
-        if (draftOptions.size != 4) return false
+        if (draftOptions.size !in 3..4) return false
         if (draftOptions.any { it.content.isBlank() }) return false
         if (draftOptions.count { it.isCorrect } != 1) return false
     }

@@ -143,6 +143,7 @@ internal fun SystemStatusContent(
                     is SystemStatusUiState.Content -> {
                         ReplicasSection(uiState.status, now)
                         AlertsSection(uiState.status)
+                        SentrySection(uiState.status, now)
                         QuotaSection(uiState.status)
                         PerformanceSection(uiState.status)
                     }
@@ -340,6 +341,39 @@ private fun AlertRow(alert: SystemAlert) {
         title = alert.name,
         detail = listOfNotNull(alertSeverityLabel(alert), alertDetail(alert)).joinToString(" · "),
     )
+}
+
+/** Lo que ha fallado de verdad en el servidor y en el panel, contado por Sentry. */
+@Composable
+private fun SentrySection(status: SystemStatus, now: Instant) {
+    val sentry = status.sentry
+    val issues = sentry?.issues
+    WorkspaceSection(
+        icon = AppIcon.WARNING,
+        role = when {
+            issues == null -> SemanticRole.NEUTRAL
+            issues.isEmpty() -> SemanticRole.SUCCESS
+            issues.any(::sentryIssueIsError) -> SemanticRole.DANGER
+            else -> SemanticRole.WARNING
+        },
+        title = "Errores en Sentry",
+        subtitle = "Fallos sin resolver de los últimos 14 días, del servidor y del panel.",
+        action = issues?.takeIf { it.isNotEmpty() }?.let { list -> { WorkspacePill(text = list.size.toString()) } },
+    ) {
+        when {
+            sentry == null -> WorkspaceInfoLines(listOf("Esta versión del servidor todavía no lee Sentry."))
+            !sentry.configured -> WorkspaceInfoLines(listOf("Sentry no está configurado en el servidor."))
+            issues == null -> WorkspaceInfoLines(listOf("Sentry no ha contestado. No significa que no haya errores."))
+            issues.isEmpty() -> CalmLine("Ningún error sin resolver.")
+            else -> issues.forEach { issue ->
+                WorkspaceNotice(
+                    tone = if (sentryIssueIsError(issue)) WorkspaceNoticeTone.DANGER else WorkspaceNoticeTone.WARNING,
+                    title = issue.title,
+                    detail = sentryIssueDetail(issue, now),
+                )
+            }
+        }
+    }
 }
 
 /** «No pasa nada» dicho con su icono, para que un bloque tranquilo no parezca un bloque vacío. */

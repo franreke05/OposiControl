@@ -337,7 +337,10 @@ internal fun String.toForoSnippet(maxLength: Int = 240): String {
  * [idempotency]: almacen del `Idempotency-Key` OPCIONAL de la respuesta de soporte y de la advertencia de moderacion (E2).
  * `null` = una peticion CON clave falla cerrada (500); sin clave, como siempre.
  */
-fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore? = null) {
+fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore? = null) = adminV1Routes(gateway, idempotency, null)
+
+/** SEC-V1-10: [sessionRevocations] = deny-list; al dar de baja una cuenta se revocan sus access tokens vivos. */
+internal fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore?, sessionRevocations: SessionRevocationStore?) {
     route("/api/v1/admin") {
         // F-10: todas las llamadas al gateway, en `withUpstreamIo` (el porqué, en el
         // bloque de comentario de `/examenes`, justo debajo). F-06: los `{id}` que
@@ -693,6 +696,8 @@ fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore? 
                             // petición, y el `+ 1` distingue «justo el límite» de «lo supera».
                             val limited = part.provider().readRemaining(EXAM_COVER_MAX_BYTES + 1L).readByteArray()
                             require(limited.size <= EXAM_COVER_MAX_BYTES) { "El archivo supera el limite de 10 MB." }
+                            // C2: la portada lo es por sus BYTES (PNG/JPEG/WEBP), no solo por el tipo declarado: 415 si no casa.
+                            requireUploadMagic(partMime, limited)
                             fileBytes = limited
                             mimeType = partMime
                             // `originalFileName` ya no se usa: el objeto se nombra con un uuid.
@@ -892,71 +897,93 @@ fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore? 
             // su 422 sin que 50 MB hayan cruzado la red ni tocado Storage.
             post("/{id}/recursos/archivo") {
                 val id = call.requiredPath("id").validatedUuid("id")
-                withUpstreamIo { gateway.requireQuestionAcceptsResources(id) }
-                var fileBytes: ByteArray? = null
+                // Petición 6: `?enunciado=true` = la imagen del enunciado, que vale para cualquier tipo.
+                val enunciado = call.request.queryParameters["enunciado"] == "true"
+                withUpstreamIo { gateway.requireQuestionAcceptsResources(id, enunciado) }
+                // C2: el archivo llega a un FICHERO TEMPORAL por trozos (antes, hasta 300 MB en memoria mientras se leia el
+                // multipart). Tope = el del bucket (50 MB); el fichero se borra siempre al terminar.
+                var uploadFile: java.nio.file.Path? = null
                 var mimeType = ""
                 var tipoRecurso = ""
                 var titulo: String? = null
                 var descripcion: String? = null
                 var posicion: Int? = null
                 var recursoId = ""
-                call.receiveMultipart().forEachPart { part ->
-                    try {
-                        when (part) {
-                            is PartData.FormItem -> when (part.name) {
-                                "tipoRecurso" -> tipoRecurso = part.value
-                                "titulo" -> titulo = part.value
-                                "descripcion" -> descripcion = part.value
-                                "posicion" -> posicion = part.value.toIntOrNull()
-                                "recursoId" -> recursoId = part.value
+                try {
+                    // C2: el tope de Ktor para TODO el multipart (formFieldLimit, 50 MiB por defecto) cortaba con un 500 justo en el
+                    // limite; se sube al margen de Caddy para que el 413 propio (QUESTION_RESOURCE_TOO_LARGE) sea el que decide.
+                    call.receiveMultipart(formFieldLimit = QUESTION_RESOURCE_MULTIPART_LIMIT_BYTES).forEachPart { part ->
+                        try {
+                            when (part) {
+                                is PartData.FormItem -> when (part.name) {
+                                    "tipoRecurso" -> tipoRecurso = part.value
+                                    "titulo" -> titulo = part.value
+                                    "descripcion" -> descripcion = part.value
+                                    "posicion" -> posicion = part.value.toIntOrNull()
+                                    "recursoId" -> recursoId = part.value
+                                    else -> Unit
+                                }
+                                is PartData.FileItem -> if (part.name == "file" && uploadFile == null) {
+                                    // El MIME sale de la PARTE, sin parámetros (`; charset=…`), y
+                                    // nunca del nombre del fichero: la extensión del objeto la
+                                    // decide el mapa del servidor.
+                                    mimeType = part.contentType
+                                        ?.let { "${it.contentType}/${it.contentSubtype}" }
+                                        ?.lowercase()
+                                        .orEmpty()
+                                    // F-13: la lectura suspende (trozos de 64 KB) en vez de bloquear el hilo de la peticion.
+                                    uploadFile = part.provider().copyToTempFileLimited(
+                                        maxBytes = QUESTION_RESOURCE_MAX_BYTES.toLong(),
+                                        prefix = "oc-recurso-",
+                                        tooLarge = { domainError("QUESTION_RESOURCE_TOO_LARGE") },
+                                    )
+                                }
                                 else -> Unit
                             }
-                            is PartData.FileItem -> if (part.name == "file") {
-                                // El MIME sale de la PARTE, sin parámetros (`; charset=…`), y
-                                // nunca del nombre del fichero: la extensión del objeto la
-                                // decide el mapa del servidor.
-                                mimeType = part.contentType
-                                    ?.let { "${it.contentType}/${it.contentSubtype}" }
-                                    ?.lowercase()
-                                    .orEmpty()
-                                // F-13: `readRemaining` suspende en vez de bloquear el hilo de
-                                // la petición; el `+ 1` distingue «justo el límite» de «lo supera».
-                                val limited = part.provider()
-                                    .readRemaining(QUESTION_RESOURCE_MAX_BYTES + 1L)
-                                    .readByteArray()
-                                if (limited.size > QUESTION_RESOURCE_MAX_BYTES) throw domainError("QUESTION_RESOURCE_TOO_LARGE")
-                                fileBytes = limited
-                            }
-                            else -> Unit
+                        } finally {
+                            part.dispose()
                         }
-                    } finally {
-                        part.dispose()
                     }
+                    val file = uploadFile ?: throw domainError("QUESTION_RESOURCE_FILE_REQUIRED")
+                    // C2: un tipo ADMITIDO para este recurso tiene que serlo tambien por sus bytes (415). Un tipo no admitido
+                    // sigue con su 422 de siempre (QUESTION_RESOURCE_TYPE_INVALID, en el gateway).
+                    val declaredMime = mimeType.substringBefore(';').trim().lowercase()
+                    if (QUESTION_RESOURCE_MIME[tipoRecurso.trim().lowercase()]?.containsKey(declaredMime) == true) {
+                        requireUploadMagic(declaredMime, withUpstreamIo { file.readUploadHead() })
+                    }
+                    // Ya validado y acotado a 50 MB: la compresion y la subida a Storage trabajan con bytes en memoria.
+                    val bytes = withUpstreamIo { java.nio.file.Files.readAllBytes(file) }
+                    // El id es la clave de idempotencia del reintento: si el cliente lo manda,
+                    // se respeta; si no, esta llamada es necesariamente un primer intento.
+                    val resourceId = recursoId.takeIf { it.isNotBlank() }?.validatedUuid("recursoId")
+                        ?: UUID.randomUUID().toString()
+                    val saved = withUpstreamIo {
+                        // La compresión va DENTRO de `withUpstreamIo` y no antes: es
+                        // trabajo bloqueante —CPU para una imagen, un proceso externo
+                        // para vídeo o audio— y el hilo de Netty no es sitio para eso.
+                        // Aquí ya no se suspende nada, que es lo que exige el contrato
+                        // de `withUpstreamIo`.
+                        val optimized = optimizedQuestionResource(tipoRecurso, mimeType, bytes)
+                        gateway.addRecursoArchivo(
+                            preguntaId = id,
+                            recursoId = resourceId,
+                            tipoRecurso = tipoRecurso,
+                            titulo = titulo,
+                            descripcion = descripcion,
+                            posicion = posicion,
+                            mimeType = optimized.mimeType,
+                            bytes = optimized.bytes,
+                            enunciado = enunciado,
+                        )
+                    }
+                    call.respond(HttpStatusCode.Created, AdminRecursoResponse(saved))
+                } catch (tooBig: java.io.IOException) {
+                    // El tope del multipart entero de Ktor (formFieldLimit) es un 413 de dominio, no un 500.
+                    if ("formFieldLimit" in tooBig.message.orEmpty()) throw domainError("QUESTION_RESOURCE_TOO_LARGE")
+                    throw tooBig
+                } finally {
+                    uploadFile?.let { runCatching { java.nio.file.Files.deleteIfExists(it) } }
                 }
-                val bytes = fileBytes ?: throw domainError("QUESTION_RESOURCE_FILE_REQUIRED")
-                // El id es la clave de idempotencia del reintento: si el cliente lo manda,
-                // se respeta; si no, esta llamada es necesariamente un primer intento.
-                val resourceId = recursoId.takeIf { it.isNotBlank() }?.validatedUuid("recursoId")
-                    ?: UUID.randomUUID().toString()
-                val saved = withUpstreamIo {
-                    // La compresión va DENTRO de `withUpstreamIo` y no antes: es
-                    // trabajo bloqueante —CPU para una imagen, un proceso externo
-                    // para vídeo o audio— y el hilo de Netty no es sitio para eso.
-                    // Aquí ya no se suspende nada, que es lo que exige el contrato
-                    // de `withUpstreamIo`.
-                    val optimized = optimizedQuestionResource(tipoRecurso, mimeType, bytes)
-                    gateway.addRecursoArchivo(
-                        preguntaId = id,
-                        recursoId = resourceId,
-                        tipoRecurso = tipoRecurso,
-                        titulo = titulo,
-                        descripcion = descripcion,
-                        posicion = posicion,
-                        mimeType = optimized.mimeType,
-                        bytes = optimized.bytes,
-                    )
-                }
-                call.respond(HttpStatusCode.Created, AdminRecursoResponse(saved))
             }
             // `recursoId` va en PRIMERA posición del filtro que componen
             // `updateRecurso`/`archiveRecurso`
@@ -1046,6 +1073,8 @@ fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore? 
                     examenId.validatedUuid("examenId")
                     val bytes = pdfBytes
                         ?: return@post call.respond(HttpStatusCode.BadRequest, ErrorDto("bad_request", "Campo 'file' con el PDF es obligatorio"))
+                    // C2: un PDF lo es por sus bytes (`%PDF-`), no por la extension ni el Content-Type: 415 sin llegar a PDFBox.
+                    if (!UploadMagic.isPdf(bytes)) throw uploadContentMismatch()
                     val actorId = actorIdFromPrincipalName(call.principal<UserIdPrincipal>()?.name)
                     // El flujo canónico hereda los eventos de la ruta retirada
                     // (DEC-IMP-05): el observatorio de importaciones dejaría de ver
@@ -1169,6 +1198,11 @@ fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore? 
                     )
                 }
                 call.respond(respuesta)
+            }
+            // «Vincular todas» (2026-12-22): una transacción en la base, nunca una llamada por fila (75 agotarían el límite de cambios).
+            post("/{loteId}/vincular-duplicadas") {
+                val loteId = call.requiredPath("loteId").validatedUuid("loteId")
+                call.respond(withUpstreamIo { gateway.vincularDuplicadas(loteId) })
             }
         }
         route("/feedback/preguntas") {
@@ -1350,7 +1384,19 @@ fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore? 
                 val body = call.receive<AdminAccountStatusRequest>()
                 val actorId = actorIdFromPrincipalName(call.principal<UserIdPrincipal>()?.name)
                 call.response.header(HttpHeaders.CacheControl, ModerationQueries.NO_STORE)
-                call.respond(withUpstreamIo { gateway.setAccountStatus(userId, body.estado, body.motivo, actorId) })
+                val result = withUpstreamIo { gateway.setAccountStatus(userId, body.estado, body.motivo, actorId) }
+                // SEC-V1-10: una cuenta dada de baja pierde YA sus access tokens vivos (antes valian hasta su `exp` donde no se
+                // mira `estado_cuenta`, p. ej. el JWT de un admin en control). Tambien si ya estaba de baja (`cambiado=false`):
+                // asi un reintento tras un fallo de Valkey completa la revocacion. Valkey caido = 503 (fail closed, reintentable:
+                // el cambio de estado es idempotente).
+                if (result.estado == ACCOUNT_STATUS_BLOCKED && sessionRevocations != null) {
+                    try {
+                        withUpstreamIo { sessionRevocations.revokeAllUserTokens(result.usuarioId) }
+                    } catch (unavailable: java.io.IOException) {
+                        throw CanonicalErrorCode.UPSTREAM_UNAVAILABLE.exception(retryAfterSeconds = 5, cause = unavailable)
+                    }
+                }
+                call.respond(result)
             }
             post("/{id}/tickets") {
                 // MASTER6-SEC-001: el id de ruta se valida antes de tocar nada (el gateway lo repite).
@@ -1571,7 +1617,7 @@ fun Route.adminV1Routes(gateway: AdminV1Gateway, idempotency: IdempotencyStore? 
         get("/sesion") {
             val actorId = actorIdFromPrincipalName(call.principal<UserIdPrincipal>()?.name)
             call.response.header(HttpHeaders.CacheControl, ModerationQueries.NO_STORE)
-            call.respond(withUpstreamIo { gateway.getAdminSession(actorId) })
+            call.respond(withUpstreamIoParallel { gateway.adminSession(this, actorId) })
         }
         get("/dashboard") {
             call.respond(withUpstreamIo { gateway.getDashboardMetrics() })
@@ -2453,6 +2499,8 @@ data class AdminRecursoDto(
      * expira, que es exactamente el defecto que tenía el editor de Exámenes.
      */
     val urlAcceso: String? = null,
+    /** Sólo LECTURA: es la imagen del enunciado (petición 6); `descripcion` es su texto alternativo. */
+    val esEnunciado: Boolean = false,
 )
 
 /**
@@ -2526,11 +2574,15 @@ private const val QUESTION_TYPE_WITH_RESOURCES = "inmersiva"
 private const val QUESTION_RESOURCES_BUCKET = "recursos-pregunta"
 
 /**
- * Techo TÉCNICO de lo que se admite recibir, no un límite de producto: el archivo se
- * carga entero en memoria para comprimirlo y el servidor no puede aceptar una
- * cantidad ilimitada. Lo que se sube a Storage es el archivo YA comprimido.
+ * C2 (seguridad, plan 2026-11-19): techo = el limite del bucket `recursos-pregunta` (50 MB). Antes eran 300 MB "para
+ * comprimir antes de subir", pero eso dejaba a cualquier sesion de admin meter 300 MB en la memoria del proceso por
+ * peticion. El archivo llega a un fichero temporal ([copyToTempFileLimited]) y solo se carga en memoria (para comprimirlo
+ * y subirlo) despues de comprobar tamano y tipo real. Caddy corta antes (`request_body max_size 54MiB` en `@control`).
  */
-private const val QUESTION_RESOURCE_MAX_BYTES = 300 * 1024 * 1024
+internal const val QUESTION_RESOURCE_MAX_BYTES = 50 * 1024 * 1024
+
+/** Tope de Ktor para el multipart ENTERO de un recurso: el archivo (50 MiB) + campos y cabeceras; igual que Caddy (54MiB). */
+internal const val QUESTION_RESOURCE_MULTIPART_LIMIT_BYTES: Long = 54L * 1024 * 1024
 
 /** Una hora: suficiente para abrir el material desde la consola y lo bastante corto para que un enlace filtrado caduque. */
 private const val QUESTION_RESOURCE_URL_TTL_SECONDS = 3600
@@ -2735,7 +2787,10 @@ internal fun preguntaCambiosFrom(raw: JsonObject): JsonObject = buildJsonObject 
                         buildJsonObject {
                             put("letra", obj["letra"] ?: JsonNull)
                             put("texto", obj["texto"] ?: JsonNull)
-                            put("es_correcta", obj["esCorrecta"] ?: JsonNull)
+                            // Ausente = false: los paneles instalados no codifican defaults y
+                            // omiten esCorrecta en las incorrectas. Un valor no booleano llega
+                            // tal cual y lo rechaza validar_opciones_pregunta.
+                            put("es_correcta", obj["esCorrecta"] ?: JsonPrimitive(false))
                         }
                     },
                 ),
@@ -2765,6 +2820,7 @@ private data class AdminRecursoRow(
     val posicion: Int = 0,
     val activo: Boolean = true,
     val metadatos: JsonObject = JsonObject(emptyMap()),
+    @SerialName("es_enunciado") val esEnunciado: Boolean = false,
 )
 
 /**
@@ -2794,6 +2850,7 @@ private fun AdminRecursoRow.toDto() = AdminRecursoDto(
     urlExterna = urlExterna,
     contenidoTexto = contenidoTexto,
     posicion = posicion,
+    esEnunciado = esEnunciado,
 )
 
 // ----- Importaciones (lote + staging -> importar a tablas definitivas) -----
@@ -2855,6 +2912,18 @@ data class AdminStagingItemDto(
      * (un cliente antiguo que reemplaza la fila entera no mueve una reserva al bloque principal); cualquier otro valor es un 400.
      */
     val bloque: String? = null,
+    /**
+     * Solo en una reserva: la POSICIÓN (en este lote) de la principal a la que sustituye. En el PATCH, `null`/ausente = no se
+     * toca y `0` = quitar la asignación (la reserva vuelve a entrar por orden). Una fila que pasa a PRINCIPAL la pierde.
+     */
+    val sustituyeAPosicion: Int? = null,
+    /**
+     * «Es una repetición: mantener las dos»: la fila crea su propia pregunta aunque ya exista otra igual. En el PATCH,
+     * ausente = no se toca; vincular la fila lo quita.
+     */
+    val repetidaAProposito: Boolean? = null,
+    /** 3 (A, B y C) o 4 opciones. En el PATCH, ausente = no se toca; con 3 la opción D se borra. */
+    val numOpciones: Int? = null,
     /** FA38 (solo lectura): estructura del razonamiento con estilo (`null` = texto sin marcas). `razonamiento` es el texto FUENTE con marcas. */
     val razonamientoRico: JsonObject? = null,
 )
@@ -2872,6 +2941,8 @@ data class AdminImportDuplicadoDto(
     val preguntaId: String? = null,
     val codigoPregunta: String = "",
     val stagingOriginalId: String? = null,
+    /** El texto coincide, pero la respuesta correcta es otra: el revisor tiene que mirarla. `false` también si la base aún no lo dice. */
+    val respuestaDistinta: Boolean = false,
 )
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -2958,6 +3029,18 @@ data class AdminImportResultadoDto(
     /** FA37: avisos que no bloquean (`MORE_RESERVES_THAN_MAX`, `ANNULLED_RESERVE_SKIPPED`). */
     @EncodeDefault val avisos: List<String> = emptyList(),
 )
+
+/** Una fila que «Vincular todas» no tocó. [motivo]: CON_ERROR, CON_ADVERTENCIA, ANULADA_SIN_MOTIVO, VARIAS_CANDIDATAS, RESPUESTA_DISTINTA o REPETIDA_EN_LOTE. */
+@Serializable
+data class AdminVincularSaltadaDto(val posicion: Int, val motivo: String)
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class AdminVincularDuplicadasDto(val vinculadas: Int, @EncodeDefault val saltadas: List<AdminVincularSaltadaDto> = emptyList())
+
+/** `POST /importaciones/{loteId}/vincular-duplicadas`: el lote releído y qué hizo la llamada. */
+@Serializable
+data class AdminVincularDuplicadasResponse(val data: AdminLoteDto, val resultado: AdminVincularDuplicadasDto)
 
 /** `data` conserva la forma de [AdminLoteResponse]: un cliente que sólo lea `data` no se rompe. */
 @Serializable
@@ -3132,6 +3215,9 @@ private data class StagingRow(
     val metadatos: JsonObject = JsonObject(emptyMap()),
     /** FA37 (necesita la migracion de reservas aplicada antes que este Ktor). */
     val bloque: String = "PRINCIPAL",
+    @SerialName("sustituye_a_posicion") val sustituyeAPosicion: Int? = null,
+    @SerialName("repetida_a_proposito") val repetidaAProposito: Boolean = false,
+    @SerialName("num_opciones") val numOpciones: Int = 4,
     /** FA38: el texto tal como lo escribio el autor (con marcas) y su estructura; `razonamiento` es el texto plano que publica la RPC. */
     @SerialName("razonamiento_markup") val razonamientoMarkup: String? = null,
     @SerialName("razonamiento_rico") val razonamientoRico: JsonObject? = null,
@@ -3169,6 +3255,10 @@ private data class StagingPatch(
     val motivoAnulacion: JsonElement? = null,
     /** FA37: `null` = no se toca. */
     val bloque: String? = null,
+    /** `JsonNull` = quita la asignación; `null` = no se toca. */
+    val sustituyeAPosicion: JsonElement? = null,
+    val repetidaAProposito: Boolean? = null,
+    val numOpciones: Int? = null,
     /** FA38: `JsonNull` = borra; `null` = no se toca. */
     val razonamientoMarkup: JsonElement? = null,
     val razonamientoRico: JsonElement? = null,
@@ -3189,6 +3279,9 @@ private data class StagingPatch(
         anulada?.let { put("anulada", JsonPrimitive(it)) }
         motivoAnulacion?.let { put("motivo_anulacion", it) }
         bloque?.let { put("bloque", JsonPrimitive(it)) }
+        sustituyeAPosicion?.let { put("sustituye_a_posicion", it) }
+        repetidaAProposito?.let { put("repetida_a_proposito", JsonPrimitive(it)) }
+        numOpciones?.let { put("num_opciones", JsonPrimitive(it)) }
         razonamientoMarkup?.let { put("razonamiento_markup", it) }
         razonamientoRico?.let { put("razonamiento_rico", it) }
     }
@@ -3247,6 +3340,9 @@ private fun StagingRow.toDto() = AdminStagingItemDto(
     anulada = anulada,
     motivoAnulacion = motivoAnulacion,
     bloque = bloque,
+    sustituyeAPosicion = sustituyeAPosicion,
+    repetidaAProposito = repetidaAProposito,
+    numOpciones = numOpciones,
     razonamientoRico = razonamientoRico,
 )
 
@@ -3983,6 +4079,7 @@ private data class AdminImportDuplicadoRow(
     @SerialName("pregunta_id") val preguntaId: String? = null,
     @SerialName("codigo_pregunta") val codigoPregunta: String? = null,
     @SerialName("staging_original_id") val stagingOriginalId: String? = null,
+    @SerialName("respuesta_distinta") val respuestaDistinta: Boolean = false,
 )
 
 // ScoreRow / UsuarioIdRow / EsCorrectaRow / IniciadoEnRow existían sólo para leer
@@ -4071,6 +4168,13 @@ private data class RolUsuarioRow(
 /** Una fila de `roles_usuario` leida con `select=rol_id`. */
 @Serializable
 private data class RolSoloIdRow(@SerialName("rol_id") val rolId: String)
+
+/** PS/B3: una fila de `roles_usuario` leida con `select=roles_app!inner(codigo)` (sesion del panel). */
+@Serializable
+private data class RolUsuarioCodigoRow(@SerialName("roles_app") val rolesApp: RolCodigoEmbed? = null)
+
+@Serializable
+private data class RolCodigoEmbed(val codigo: String? = null)
 
 /** MASTER4-OBS-001: respuesta de `admin_sync_roles_audited`: roles del usuario leidos BAJO el cerrojo, antes y despues. */
 @Serializable
@@ -4239,6 +4343,7 @@ class AdminV1Gateway private constructor(
         systemMetrics as? SystemTopologyProvider ?: PrometheusSystemMetricsGateway.fromEnvironment(),
     /** La sonda cacheada de `/health/ready` (30 s por réplica), no una consulta nueva por cada apertura del estado. */
     private val supabaseReadiness: () -> String = ::checkSupabaseReadiness,
+    private val sentryIssues: SentryIssuesProvider = SentryIssuesGateway.fromEnvironment(),
 ) {
     /**
      * Migrado a [SupabaseRequestTransport] (FASE 1).
@@ -5119,7 +5224,8 @@ class AdminV1Gateway private constructor(
      * Con 50 MB de margen, comprobar después de recibir el archivo significa gastar la
      * red del administrador para responderle que no se podía.
      */
-    fun requireQuestionAcceptsResources(preguntaId: String) = requireStoredQuestionAcceptsResources(preguntaId)
+    fun requireQuestionAcceptsResources(preguntaId: String, enunciado: Boolean = false) =
+        requireStoredQuestionAcceptsResources(preguntaId, enunciado)
 
     /**
      * Impone la regla contra el tipo GUARDADO de la pregunta, leyéndolo.
@@ -5128,14 +5234,14 @@ class AdminV1Gateway private constructor(
      * ruta insertaba una fila en `recursos_pregunta` con un `pregunta_id`
      * inventado sin comprobar nada, y la clave ajena era la única red.
      */
-    private fun requireStoredQuestionAcceptsResources(preguntaId: String) {
+    private fun requireStoredQuestionAcceptsResources(preguntaId: String, enunciado: Boolean = false) {
         val tipo = request(
             "GET",
             "/rest/v1/preguntas?select=tipo_pregunta&id=eq.$preguntaId&limit=1",
             null,
         ).decodeList<AdminPreguntaTipoRow>().firstOrNull()?.tipoPregunta
             ?: throw domainError("QUESTION_NOT_FOUND")
-        requireTypeAcceptsResources(tipo)
+        if (!enunciado) requireTypeAcceptsResources(tipo)
     }
 
     /**
@@ -5156,8 +5262,9 @@ class AdminV1Gateway private constructor(
     }
 
     /**
-     * Una inmersiva sin ningún audio ACTIVO se guarda pero no se puede usar: ni entrar en
-     * un examen ni publicarse en uno. El resto de tipos no piden nada.
+     * Una inmersiva sin ningún audio ni vídeo ACTIVO se guarda pero no se puede usar: ni
+     * entrar en un examen ni publicarse en uno (petición 0: el vídeo basta, decisión de
+     * 2026-12-22). El resto de tipos no piden nada. El código de error se conserva: es contrato.
      *
      * Una pregunta que no existe pasa de largo: su 404 lo da quien la use después.
      */
@@ -5170,13 +5277,13 @@ class AdminV1Gateway private constructor(
         if (!tipo.trim().equals(QUESTION_TYPE_WITH_RESOURCES, ignoreCase = true)) return
         val conAudio = request(
             "GET",
-            "/rest/v1/recursos_pregunta?select=id&pregunta_id=eq.$preguntaId&activo=eq.true&tipo_recurso=eq.audio&limit=1",
+            "/rest/v1/recursos_pregunta?select=id&pregunta_id=eq.$preguntaId&activo=eq.true&tipo_recurso=in.(audio,video)&limit=1",
             null,
         ).decodeList<JsonObject>().isNotEmpty()
         if (!conAudio) throw domainError("QUESTION_IMMERSIVE_REQUIRES_AUDIO")
     }
 
-    /** Lo mismo sobre un examen entero: no se publica con una inmersiva vinculada que no tenga audio. */
+    /** Lo mismo sobre un examen entero: no se publica con una inmersiva vinculada sin audio ni vídeo. */
     private fun requireExamImmersivesHaveAudio(examenId: String) {
         val inmersivas = request(
             "GET",
@@ -5188,7 +5295,7 @@ class AdminV1Gateway private constructor(
         val conAudio = request(
             "GET",
             "/rest/v1/recursos_pregunta?select=pregunta_id&pregunta_id=in.(${inmersivas.joinToString(",")})" +
-                "&activo=eq.true&tipo_recurso=eq.audio",
+                "&activo=eq.true&tipo_recurso=in.(audio,video)",
             null,
         ).decodeList<JsonObject>().mapNotNull { (it["pregunta_id"] as? JsonPrimitive)?.content }.toSet()
         if (inmersivas.any { it !in conAudio }) throw domainError("EXAM_PUBLISH_IMMERSIVE_WITHOUT_AUDIO")
@@ -5235,12 +5342,15 @@ class AdminV1Gateway private constructor(
         posicion: Int?,
         mimeType: String,
         bytes: ByteArray,
+        /** La imagen del enunciado: cualquier tipo de pregunta, una por pregunta (la nueva archiva la anterior, en la base). */
+        enunciado: Boolean = false,
     ): AdminRecursoDto {
         val tipo = tipoRecurso.trim().lowercase()
+        if (enunciado && (tipo != "imagen" || descripcion.isNullOrBlank())) throw domainError("QUESTION_STATEMENT_IMAGE_INVALID")
         val mime = mimeType.substringBefore(';').trim().lowercase()
         val extension = QUESTION_RESOURCE_MIME[tipo]?.get(mime)
             ?: throw domainError("QUESTION_RESOURCE_TYPE_INVALID")
-        requireStoredQuestionAcceptsResources(preguntaId)
+        requireStoredQuestionAcceptsResources(preguntaId, enunciado)
         findRecursoRow(preguntaId, recursoId)?.let { return listOf(it).firmados().first() }
         val objectPath = "preguntas/$preguntaId/$recursoId.$extension"
         transport.storagePut(QUESTION_RESOURCES_BUCKET, objectPath, bytes, mime, upsert = true)
@@ -5258,6 +5368,7 @@ class AdminV1Gateway private constructor(
                     put("ruta_storage", JsonPrimitive(objectPath))
                     // CHECK recursos_pregunta posicion > 0.
                     put("posicion", JsonPrimitive(posicion?.takeIf { it > 0 } ?: 1))
+                    if (enunciado) put("es_enunciado", JsonPrimitive(true))
                     put(
                         "metadatos",
                         buildJsonObject {
@@ -5571,6 +5682,7 @@ class AdminV1Gateway private constructor(
                     preguntaId = fila.preguntaId,
                     codigoPregunta = fila.codigoPregunta.orEmpty(),
                     stagingOriginalId = fila.stagingOriginalId,
+                    respuestaDistinta = fila.respuestaDistinta,
                 )
             }
     }
@@ -5647,6 +5759,8 @@ class AdminV1Gateway private constructor(
                 errorParseo = listOfNotNull(p.errorParseo?.takeIf { it.isNotBlank() }, staged.problema).joinToString(" ").takeIf { it.isNotBlank() },
                 anulada = p.anulada,
                 bloque = requireKnownBloque(p.bloque),
+                numOpciones = if (p.numOpciones == 3) 3 else 4,
+                sustituyeAPosicion = p.sustituyeAPosicion?.takeIf { it > 0 && p.bloque == BLOQUE_RESERVA },
                 // Una fila `error` puede traer un motivo ilegible (sin ESTADO: ANULADA, o de mas de 500):
                 // viaja al staging SIN el, que sigue en `bloque_original` y en `error_parseo`. Romper aqui el
                 // INSERT tiraria el lote entero por la errata de una sola fila. Las demas filas son estrictas.
@@ -5747,6 +5861,9 @@ class AdminV1Gateway private constructor(
         if (parsed.codigosExamen.distinct().size > 1) {
             throw PdfImportRejectedException("El PDF declara mas de un CODIGO_EXAMEN: deja una sola cabecera.")
         }
+        if (parsed.cabecerasOpciones.distinct().let { it.size > 1 || it.any { n -> n !in setOf("3", "4") } }) {
+            throw PdfImportRejectedException("La cabecera OPCIONES solo admite 3 o 4, una vez y para todo el archivo.")
+        }
         val cabeceraPdf = parsed.codigosExamen.firstOrNull()
         if (parsed.preguntas.isEmpty() && parsed.bloquesConError.isEmpty()) {
             // Lo único que sigue siendo un rechazo total: no se reconoció NI UN
@@ -5788,6 +5905,8 @@ class AdminV1Gateway private constructor(
                     anulada = p.anulada,
                     motivoAnulacion = p.motivoAnulacion,
                     bloque = p.bloque,
+                    sustituyeAPosicion = p.sustituyeA,
+                    numOpciones = parsed.numOpciones,
                 )
             } + parsed.bloquesConError.map { b ->
                 AdminStagingItemDto(
@@ -5807,6 +5926,8 @@ class AdminV1Gateway private constructor(
                     anulada = b.anulada,
                     motivoAnulacion = b.motivoAnulacion,
                     bloque = b.bloque,
+                    sustituyeAPosicion = b.sustituyeA,
+                    numOpciones = parsed.numOpciones,
                 )
             }
             ).sortedBy { it.posicion }
@@ -5862,6 +5983,8 @@ class AdminV1Gateway private constructor(
         require(respuesta.isEmpty() || respuesta in RAFAGA_OPTION_LETTERS) {
             "La respuesta correcta tiene que ser A, B, C o D."
         }
+        require(item.numOpciones == null || item.numOpciones in 3..4) { "Una pregunta tiene 3 o 4 opciones." }
+        require(item.numOpciones != 3 || respuesta != "D") { "Con 3 opciones, la respuesta correcta tiene que ser A, B o C." }
         val vincular = item.vincularPreguntaId?.takeIf { it.isNotBlank() }?.validatedUuid("vincularPreguntaId")
         val motivoAnulacion = normalizedAnnulmentReason(item.anulada, item.motivoAnulacion)
         // Decisión 2026-10-20: el revisor no aprueba una fila anulada sin el motivo del tribunal (el parser puede traerla sin él).
@@ -5879,7 +6002,7 @@ class AdminV1Gateway private constructor(
             opcionA = item.opcionA,
             opcionB = item.opcionB,
             opcionC = item.opcionC,
-            opcionD = item.opcionD,
+            opcionD = if (item.numOpciones == 3) "" else item.opcionD,
             // Vacía = NULL, no `""`: el CHECK vivo exige A–D o NULL.
             respuestaCorrecta = respuesta.takeIf { it.isNotEmpty() }?.let { JsonPrimitive(it) } ?: JsonNull,
             razonamiento = staged.plain,
@@ -5906,6 +6029,14 @@ class AdminV1Gateway private constructor(
             motivoAnulacion = motivoAnulacion?.let { JsonPrimitive(it) } ?: JsonNull,
             // FA37: null = no se toca (un cliente antiguo no mueve una reserva al bloque principal).
             bloque = item.bloque?.let { requireKnownBloque(it) },
+            sustituyeAPosicion = when {
+                item.bloque?.trim() == BLOQUE_PRINCIPAL -> JsonNull
+                item.sustituyeAPosicion == null -> null
+                item.sustituyeAPosicion <= 0 -> JsonNull
+                else -> JsonPrimitive(item.sustituyeAPosicion)
+            },
+            numOpciones = item.numOpciones,
+            repetidaAProposito = if (vincular != null) false else item.repetidaAProposito,
         )
         val saved = request(
             "PATCH", "/rest/v1/preguntas_parseadas_staging?id=eq.$id",
@@ -5920,6 +6051,7 @@ class AdminV1Gateway private constructor(
                 put("estado", JsonPrimitive(estado))
                 put("anulada", JsonPrimitive(item.anulada))
                 put("vinculada", JsonPrimitive(vincular != null))
+                put("repetidaAProposito", JsonPrimitive(vincular == null && item.repetidaAProposito == true))
             },
         )
         return saved
@@ -6020,6 +6152,30 @@ class AdminV1Gateway private constructor(
                 etiquetasNoEncontradas = etiquetas.noEncontradas,
             ),
         )
+    }
+
+    /**
+     * «Vincular todas»: vincula en UNA transacción las filas pendientes cuyo duplicado es una única pregunta del banco.
+     * Las que necesitan a una persona vuelven en `saltadas` con su motivo. No toca anulaciones, motivos ni bloques.
+     */
+    fun vincularDuplicadas(loteId: String): AdminVincularDuplicadasResponse {
+        val body = rpcOrUnavailable(
+            "admin_import_lote_vincular_duplicadas",
+            buildJsonObject { put("p_lote_id", JsonPrimitive(loteId)) }.toString(),
+            "IMPORT_LINK_ALL_NOT_PROVISIONED",
+        )
+        val resultado = json.decodeFromString<AdminVincularDuplicadasDto>(body)
+        if (resultado.vinculadas > 0) {
+            registrarAuditoria(
+                "lote_duplicadas_vinculadas", "lotes_importacion_preguntas", loteId,
+                despues = buildJsonObject {
+                    put("vinculadas", JsonPrimitive(resultado.vinculadas))
+                    put("saltadas", JsonPrimitive(resultado.saltadas.size))
+                },
+            )
+        }
+        val lote = getLote(loteId) ?: throw domainError("IMPORT_LOTE_NOT_FOUND")
+        return AdminVincularDuplicadasResponse(lote, resultado)
     }
 
     private data class EtiquetasDelLote(val enlazadas: Int, val noEncontradas: List<String>, val fallo: Boolean = false)
@@ -8200,7 +8356,7 @@ class AdminV1Gateway private constructor(
         ).decodeList<ProductoComercialRow>().firstOrNull()
             ?: error("El producto comercial no se pudo guardar.")
 
-        registrarAuditoria("producto_comercial_guardado", "productos_comerciales", id)
+        registrarAuditoria("producto_comercial_guardado", "productos_comerciales", id, required = true)
         return saved.toDto(tarifas = listTarifas(id))
     }
 
@@ -8249,7 +8405,7 @@ class AdminV1Gateway private constructor(
         ).decodeList<TarifaProductoRow>().firstOrNull()
             ?: error("La tarifa no se pudo guardar.")
 
-        registrarAuditoria("tarifa_producto_guardada", "tarifas_producto_comercial", id)
+        registrarAuditoria("tarifa_producto_guardada", "tarifas_producto_comercial", id, required = true)
         return saved.toDto()
     }
 
@@ -8267,7 +8423,7 @@ class AdminV1Gateway private constructor(
             null,
         ).decodeList<TarifaProductoRow>().firstOrNull()
             ?: throw BackendDomainException("TARIFF_NOT_FOUND", HttpStatusCode.NotFound, "La tarifa no existe.")
-        request("DELETE", "/rest/v1/tarifas_producto_comercial?id=eq.$tarifa&producto_id=eq.$producto", null, prefer = "return=minimal")
+        // SEC-V1-15: ruta de dinero (precio que ve la app). La auditoria va ANTES y es REQUERIDA: sin rastro no se borra.
         registrarAuditoria(
             "tarifa_producto_eliminada",
             "tarifas_producto_comercial",
@@ -8279,7 +8435,9 @@ class AdminV1Gateway private constructor(
                 put("precio_centimos", JsonPrimitive(row.precioCentimos))
                 put("moneda", JsonPrimitive(row.moneda))
             },
+            required = true,
         )
+        request("DELETE", "/rest/v1/tarifas_producto_comercial?id=eq.$tarifa&producto_id=eq.$producto", null, prefer = "return=minimal")
     }
 
     /**
@@ -8311,10 +8469,7 @@ class AdminV1Gateway private constructor(
             )
         }
         val tarifas = listTarifas(id)
-        if (tarifas.isNotEmpty()) {
-            request("DELETE", "/rest/v1/tarifas_producto_comercial?producto_id=eq.$id", null, prefer = "return=minimal")
-        }
-        request("DELETE", "/rest/v1/productos_comerciales?id=eq.$id", null, prefer = "return=minimal")
+        // SEC-V1-15: ruta de dinero. Auditoria ANTES y REQUERIDA: sin rastro no se borra nada.
         registrarAuditoria(
             "producto_comercial_eliminado",
             "productos_comerciales",
@@ -8325,7 +8480,12 @@ class AdminV1Gateway private constructor(
                 put("tipo_producto", JsonPrimitive(row.tipoProducto))
                 put("tarifas", JsonPrimitive(tarifas.size))
             },
+            required = true,
         )
+        if (tarifas.isNotEmpty()) {
+            request("DELETE", "/rest/v1/tarifas_producto_comercial?producto_id=eq.$id", null, prefer = "return=minimal")
+        }
+        request("DELETE", "/rest/v1/productos_comerciales?id=eq.$id", null, prefer = "return=minimal")
     }
 
     // ---------- ESTADO DEL SISTEMA (agregación en Ktor) ----------
@@ -8401,6 +8561,19 @@ class AdminV1Gateway private constructor(
                 prometheusResponde = topology.prometheusResponded ||
                     listOf(cpuPercent, ramPercent, metrics.apiLatencyMs, metrics.errors24h).any { it != null },
             ),
+            sentry = runCatching { sentryIssues.read() }.getOrNull()?.let { AdminSentryDto(it.configured, it.issues) },
+            servidor = metrics.host.takeIf { it != HostReading() }?.let { host ->
+                AdminSystemServerDto(
+                    discoTotalBytes = host.diskTotalBytes,
+                    discoLibreBytes = host.diskFreeBytes,
+                    ramTotalBytes = host.ramTotalBytes,
+                    ramLibreBytes = host.ramFreeBytes,
+                    nucleos = host.cores,
+                    carga5m = host.load5m.finiteOrNull(),
+                    encendidoDesde = host.bootEpochSeconds.finiteOrNull()
+                        ?.let { runCatching { Instant.ofEpochSecond(it.toLong()).toString() }.getOrNull() },
+                )
+            },
         )
     }
 
@@ -8429,19 +8602,37 @@ class AdminV1Gateway private constructor(
      * no valen para enseñar «qué puedo hacer». Sin actor (el token estático no es una persona) no hay sesión que
      * describir: 403.
      */
-    fun getAdminSession(actorId: String?): AdminSessionDto {
+    suspend fun getAdminSession(actorId: String?): AdminSessionDto = withUpstreamIoParallel { adminSession(this, actorId) }
+
+    /** [getAdminSession] dentro de un scope IO ya abierto (la ruta lo abre: así el escáner de Master6 ve la costura). */
+    suspend fun adminSession(io: UpstreamIoScope, actorId: String?): AdminSessionDto {
         val actor = actorId ?: throw CanonicalErrorCode.FORBIDDEN.exception()
-        val codeById = listRoles().associate { it.id to it.code.trim().lowercase() }
-        val codes = roleIdsOf(actor).mapNotNull(codeById::get).filter { it.isNotBlank() }.distinct().sorted()
-        return AdminSessionDto(
-            usuarioId = actor,
+        actor.validatedUuid("usuarioId")
+        // PS/B3: antes eran 3 viajes en serie (catálogo `roles_app` entero, `roles_usuario`, perfil). Ahora los roles son UNA
+        // lectura con embed (`roles_usuario → roles_app`, la misma FK verificada de F-17) y el nombre va en paralelo.
+        return with(io) {
+            val codesQ = asyncUpstreamIo { adminSessionRoleCodes(actor) }
             // El nombre es de cortesía: si el perfil no se puede leer, la sesión se sirve igual y sin nombre.
-            nombre = runCatching { resolveUserDisplayName(actor) }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() },
-            roles = codes,
-            esSuperadmin = CanonicalAuthorization.hasSuperAdmin(codes),
-            esAdmin = CanonicalAuthorization.hasAdmin(codes),
-        )
+            val nameQ = asyncUpstreamIo { runCatching { resolveUserDisplayName(actor) }.getOrNull() }
+            val codes = codesQ.await()
+            AdminSessionDto(
+                usuarioId = actor,
+                nombre = nameQ.await()?.trim()?.takeIf { it.isNotEmpty() },
+                roles = codes,
+                esSuperadmin = CanonicalAuthorization.hasSuperAdmin(codes),
+                esAdmin = CanonicalAuthorization.hasAdmin(codes),
+            )
+        }
     }
+
+    /** Códigos de rol del usuario en minúsculas, sin vacíos ni repetidos y ordenados, en UNA lectura (embed `!inner`). */
+    private fun adminSessionRoleCodes(usuarioId: String): List<String> =
+        request("GET", "/rest/v1/roles_usuario?select=roles_app!inner(codigo)&usuario_id=eq.$usuarioId", null)
+            .decodeList<RolUsuarioCodigoRow>()
+            .mapNotNull { it.rolesApp?.codigo?.trim()?.lowercase() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted()
 
     // ---------- PLANES DE SUSCRIPCIÓN (planes_suscripcion + beneficios_plan) ----------
 
@@ -8683,7 +8874,7 @@ class AdminV1Gateway private constructor(
             marketUpsertBody(valid.copy(id = id).toRow(), "descripcion"),
             prefer = "resolution=merge-duplicates,return=representation",
         ).decodeList<PlanRow>().firstOrNull() ?: error("El plan no se pudo guardar.")
-        registrarAuditoria("plan_suscripcion_guardado", "planes_suscripcion", id)
+        registrarAuditoria("plan_suscripcion_guardado", "planes_suscripcion", id, required = true)
         return saved.toDto(listPlanBenefits(id))
     }
 
@@ -8711,7 +8902,7 @@ class AdminV1Gateway private constructor(
             sbJson.encodeToString(listOf(row)),
             prefer = "resolution=merge-duplicates,return=representation",
         ).decodeList<AdminPlanBenefitDto>().firstOrNull() ?: error("El beneficio no se pudo guardar.")
-        registrarAuditoria("beneficio_plan_guardado", "beneficios_plan", row.id)
+        registrarAuditoria("beneficio_plan_guardado", "beneficios_plan", row.id, required = true)
         return saved
     }
 
@@ -8723,13 +8914,15 @@ class AdminV1Gateway private constructor(
             .decodeList<PlanRow>()
             .isNotEmpty()
         if (!exists) throw BackendDomainException("PLAN_BENEFIT_NOT_FOUND", HttpStatusCode.NotFound, "El beneficio no existe.")
-        request("DELETE", "/rest/v1/beneficios_plan?id=eq.$beneficio&plan_id=eq.$plan", null, prefer = "return=minimal")
+        // SEC-V1-15: lo que incluye un plan de pago. Auditoria ANTES y REQUERIDA.
         registrarAuditoria(
             "beneficio_plan_eliminado",
             "beneficios_plan",
             beneficio,
             antes = buildJsonObject { put("plan_id", JsonPrimitive(plan)) },
+            required = true,
         )
+        request("DELETE", "/rest/v1/beneficios_plan?id=eq.$beneficio&plan_id=eq.$plan", null, prefer = "return=minimal")
     }
 
     /**
@@ -8757,7 +8950,7 @@ class AdminV1Gateway private constructor(
                     "Quítalos antes o desactiva el plan.",
             )
         }
-        request("DELETE", "/rest/v1/planes_suscripcion?id=eq.$id", null, prefer = "return=minimal")
+        // SEC-V1-15: plan de pago. Auditoria ANTES y REQUERIDA: sin rastro no se borra.
         registrarAuditoria(
             "plan_eliminado",
             "planes_suscripcion",
@@ -8767,7 +8960,9 @@ class AdminV1Gateway private constructor(
                 put("nombre", JsonPrimitive(row.nombre))
                 put("nivel", JsonPrimitive(row.nivel))
             },
+            required = true,
         )
+        request("DELETE", "/rest/v1/planes_suscripcion?id=eq.$id", null, prefer = "return=minimal")
     }
 
     // ---------- OPOSITICKETS (concesión administrativa + resumen) ----------
@@ -8870,7 +9065,7 @@ class AdminV1Gateway private constructor(
             marketUpsertBody(row, "descripcion"),
             prefer = "resolution=merge-duplicates,return=representation",
         ).decodeList<AdminTicketPackDto>().firstOrNull() ?: error("El pack no se pudo guardar.")
-        registrarAuditoria("pack_opositickets_guardado", "paquetes_opositickets", row.id)
+        registrarAuditoria("pack_opositickets_guardado", "paquetes_opositickets", row.id, required = true)
         return saved
     }
 
@@ -8892,7 +9087,7 @@ class AdminV1Gateway private constructor(
             marketUpsertBody(row, "descripcion", "precio_tickets", "precio_centimos", "seccion", "usos", "duracion_horas", "multiplicador"),
             prefer = "resolution=merge-duplicates,return=representation",
         ).decodeList<AdminServiceDto>().firstOrNull() ?: error("El servicio no se pudo guardar.")
-        registrarAuditoria("servicio_market_guardado", "servicios", row.id)
+        registrarAuditoria("servicio_market_guardado", "servicios", row.id, required = true)
         return saved
     }
 
@@ -8951,7 +9146,7 @@ class AdminV1Gateway private constructor(
             marketUpsertBody(row, "valido_desde", "valido_hasta"),
             prefer = "resolution=merge-duplicates,return=representation",
         ).decodeList<AdminPromotionDto>().firstOrNull() ?: error("La promoción no se pudo guardar.")
-        registrarAuditoria("promocion_guardada", "promociones", row.id)
+        registrarAuditoria("promocion_guardada", "promociones", row.id, required = true)
         // Se devuelve con su recuento de usos, como en el listado: antes volvia sin el y el panel, que sustituye la fila
         // por la respuesta, dejaba de ensenar los usos hasta refrescar. Si el recuento no se puede leer, sin dato (null).
         val usos = runCatching { exactCount("/rest/v1/usos_promocion_usuario?select=id&promocion_id=eq.${row.id}") }.getOrNull()
@@ -9361,7 +9556,8 @@ class AdminV1Gateway private constructor(
         val bucket = examResourcesBucket()
         ensureStorageBucketExists(bucket)
         val objectPath = "exam-covers/${existing.id.lowercase()}/${UUID.randomUUID().toString().lowercase()}.$extension"
-        transport.storagePut(bucket, objectPath, finalBytes, mime, upsert = false)
+        // PS/B8: uuid nuevo por subida y sin upsert: el objeto no se reescribe nunca.
+        transport.storagePut(bucket, objectPath, finalBytes, mime, upsert = false, cacheControl = IMMUTABLE_OBJECT_CACHE_CONTROL)
         val saved = try {
             // Concurrencia (Nuclear Review Finding 1): el PATCH sólo se aplica si la
             // portada sigue siendo la que se leyó arriba. Si otra escritura ganó la
@@ -9509,8 +9705,9 @@ class AdminV1Gateway private constructor(
             // inyecta no toca la red ni recibe un «todo bien» que nadie ha medido.
             systemTopology: SystemTopologyProvider = SystemTopologyProvider { SystemTopologySnapshot(prometheusResponded = false) },
             supabaseReadiness: () -> String = { "UNKNOWN" },
+            sentryIssues: SentryIssuesProvider = SentryIssuesProvider { SentryReading(configured = false) },
         ): AdminV1Gateway =
-            AdminV1Gateway(supabaseUrl, serviceRoleKey, json, client, systemMetrics, supabaseDisk, systemTopology, supabaseReadiness)
+            AdminV1Gateway(supabaseUrl, serviceRoleKey, json, client, systemMetrics, supabaseDisk, systemTopology, supabaseReadiness, sentryIssues)
     }
 }
 

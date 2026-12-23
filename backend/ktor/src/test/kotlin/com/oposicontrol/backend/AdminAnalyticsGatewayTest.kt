@@ -1,5 +1,6 @@
 package com.oposicontrol.backend
 
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import java.net.http.HttpRequest
 import kotlin.test.Test
@@ -40,7 +41,7 @@ class AdminAnalyticsGatewayTest {
             }
         }
 
-        val producto = gateway.producto()
+        val producto = runBlocking { gateway.producto() }
 
         assertEquals(3, producto.totalUsers)
         // Cero real: llega como 0 y NO se anuncia como no disponible.
@@ -67,7 +68,7 @@ class AdminAnalyticsGatewayTest {
             }
         }
 
-        val producto = gateway.producto()
+        val producto = runBlocking { gateway.producto() }
 
         assertEquals(4, producto.abandonedStudySessions, "10 sesiones menos 6 terminadas = 4 abandonadas.")
         assertEquals(60.0, producto.studySessionCompletionRate)
@@ -87,7 +88,7 @@ class AdminAnalyticsGatewayTest {
             }
         }
 
-        val producto = gateway.producto()
+        val producto = runBlocking { gateway.producto() }
 
         assertNull(producto.totalStudySessions)
         assertNull(
@@ -103,7 +104,7 @@ class AdminAnalyticsGatewayTest {
     fun aTotalOutageLeavesEveryMetricNullAndEveryKeyNamed() {
         val gateway = gatewayWith { V1StubResponse(500, "down", null) }
 
-        val producto = gateway.producto()
+        val producto = runBlocking { gateway.producto() }
 
         assertNull(producto.totalUsers)
         assertNull(producto.guestUsers)
@@ -133,7 +134,7 @@ class AdminAnalyticsGatewayTest {
         // quita el `Prefer: count=exact`): el total es desconocido, no cero.
         val gateway = gatewayWith { V1StubResponse(200, "[]", "0-24/*") }
 
-        val producto = gateway.producto()
+        val producto = runBlocking { gateway.producto() }
 
         assertNull(producto.totalUsers)
         assertTrue(AnalyticsMetricKey.TOTAL_USERS in producto.unavailableMetrics)
@@ -148,10 +149,10 @@ class AdminAnalyticsGatewayTest {
         // La regla que el dashboard violaba: contar trayendo filas. PostgREST
         // recorta en su `max-rows`, así que ese número es falso al crecer la
         // tabla. Se comprueba en el cable, no sólo en el comentario.
-        val requests = mutableListOf<HttpRequest>()
+        val requests = java.util.Collections.synchronizedList(mutableListOf<HttpRequest>())
         val gateway = gatewayWith(record = requests::add) { countResponse("*/0") }
 
-        gateway.producto()
+        runBlocking { gateway.producto() }
         gateway.comunidad()
         gateway.marketing()
 
@@ -177,7 +178,7 @@ class AdminAnalyticsGatewayTest {
 
     @Test
     fun theExamModeBreakdownOnlyQueriesCanonicalVocabularyAndKeepsTheRestAsOther() {
-        val requests = mutableListOf<HttpRequest>()
+        val requests = java.util.Collections.synchronizedList(mutableListOf<HttpRequest>())
         val gateway = gatewayWith(record = requests::add) { uri ->
             when {
                 uri.contains("tipo_examen_snapshot=eq.rafaga") -> countResponse("0-0/7")
@@ -208,7 +209,7 @@ class AdminAnalyticsGatewayTest {
 
     @Test
     fun theHardestQuestionsListIsOrderedAndLimitedByPostgrestAndNotInKotlin() {
-        val requests = mutableListOf<HttpRequest>()
+        val requests = java.util.Collections.synchronizedList(mutableListOf<HttpRequest>())
         val gateway = gatewayWith(record = requests::add) { uri ->
             if (uri.contains("v_preguntas_dificultad_global")) {
                 V1StubResponse(
@@ -265,7 +266,7 @@ class AdminAnalyticsGatewayTest {
 
     @Test
     fun streakAndActiveUserMetricsAreNotInstrumentedBecauseRachasUsuarioHasNoWriter() {
-        val requests = mutableListOf<HttpRequest>()
+        val requests = java.util.Collections.synchronizedList(mutableListOf<HttpRequest>())
         val gateway = gatewayWith(record = requests::add) { countResponse("0-0/9") }
 
         val retencion = gateway.retencion()
@@ -300,7 +301,7 @@ class AdminAnalyticsGatewayTest {
         val gateway = gatewayWith { countResponse("*/0") }
 
         val reports = listOf(
-            gateway.producto().notInstrumented to gateway.producto().unavailableMetrics,
+            runBlocking { gateway.producto() }.notInstrumented to runBlocking { gateway.producto() }.unavailableMetrics,
             gateway.estudio().notInstrumented to gateway.estudio().unavailableMetrics,
             gateway.retencion().notInstrumented to gateway.retencion().unavailableMetrics,
             gateway.comunidad().notInstrumented to gateway.comunidad().unavailableMetrics,
@@ -339,6 +340,30 @@ class AdminAnalyticsGatewayTest {
         assertTrue(AnalyticsMetricKey.GROSS_REVENUE_CENTS in gapKeys)
         assertTrue(AnalyticsMetricKey.AVG_ORDER_VALUE_CENTS in gapKeys)
         assertTrue(AnalyticsMetricKey.TICKETS_IN_CIRCULATION in gapKeys)
+    }
+
+    /**
+     * PS/B1: los 8 conteos de `producto` viajan a la vez. Cada respuesta espera en una barrera de 8:
+     * si se encadenasen, la primera nunca vería a las otras siete y la barrera vencería (fallo).
+     */
+    @Test
+    fun productoLaunchesItsEightCountsConcurrently() {
+        val barrier = java.util.concurrent.CyclicBarrier(8)
+        val gateway = gatewayWith { _ ->
+            barrier.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            countResponse("0-0/1")
+        }
+
+        val producto = runBlocking { gateway.producto() }
+
+        assertEquals(1, producto.totalUsers)
+        assertEquals(1, producto.finishedStudySessions)
+        val countKeys = listOf(
+            AnalyticsMetricKey.TOTAL_USERS, AnalyticsMetricKey.GUEST_USERS, AnalyticsMetricKey.ONBOARDED_USERS,
+            AnalyticsMetricKey.TOTAL_APP_EVENTS, AnalyticsMetricKey.APP_EVENTS_LAST_30D, AnalyticsMetricKey.TOTAL_STUDY_SESSIONS,
+            AnalyticsMetricKey.STUDY_SESSIONS_LAST_30D, AnalyticsMetricKey.FINISHED_STUDY_SESSIONS,
+        )
+        assertTrue(countKeys.none { it in producto.unavailableMetrics }, "Ningún conteo debió fallar: ${producto.unavailableMetrics}")
     }
 
     // -----------------------------------------------------------------

@@ -15,13 +15,15 @@
 #       (mutA), el reembolso (mutA2) y el credito -> la carrera REAL de dos conexiones del paso 6 (R1 / R2 / R3-R4)
 #   (h) N3-1: reconcile vuelve a bloquear la fila antes que la clave (texto de 103000 intacto) -> 40P01 en la carrera D1 del paso 6
 #   (i) HF1: las cuatro funciones de disparador de 20261115000000 sin SECURITY DEFINER -> su VERIFY
+#   (j) C7: INSERT por columnas de authenticated en una tabla de public -> scripts/db-assert-no-client-writes.sql
+#   (k) SI-1.4: 20261119100000 deja de revocar examenes (el estado del baseline) -> su VERIFY (y sin excepciones el assert C7 tambien lo veria)
 #   DEBT-156b (sin contenedor): una _security_ no V1 sin ROLLBACK / sin VERIFY / sin clase de dbtest; una V1 (20261022*) con _security_ fuera de PENDING;
 #     una V1 por V1_MIGRATIONS.txt (otro prefijo) con _security_ fuera de PENDING; una V1 _security_ ya en el historial de MAIN deja de ser pendiente
 set -uo pipefail
 cd "$(dirname "$0")/.."
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 n=0
-fresh() { n=$((n + 1)); w="$tmp/w$n"; mkdir -p "$w/scripts" "$w/backend/dbtest/src"; cp -R supabase "$w/"; cp -R backend/dbtest/src/test "$w/backend/dbtest/src/"; cp scripts/db-pg17-gate.sh "$w/scripts/"; }
+fresh() { n=$((n + 1)); w="$tmp/w$n"; mkdir -p "$w/scripts" "$w/backend/dbtest/src"; cp -R supabase "$w/"; cp -R backend/dbtest/src/test "$w/backend/dbtest/src/"; cp scripts/db-pg17-gate.sh scripts/db-assert-no-client-writes.sql "$w/scripts/"; }
 gate() { MIG_ROOT="$w" bash "$w/scripts/db-pg17-gate.sh" >"$tmp/out" 2>&1; }
 expect_fail() { # $1 = escenario, $2 = mensaje FAIL esperado
   gate && { cat "$tmp/out"; echo "TEST FAIL: $1 paso"; exit 1; }
@@ -119,4 +121,12 @@ hf1=supabase/migrations/20261115000000_v1_servicios_seccion_permiso.sql
 fresh; sed -i '/^security definer$/d' "$w/$hf1"; mutated "$w/$hf1"
 expect_fail "(i) HF1: funciones de disparador sin SECURITY DEFINER" "20261115000000_v1_servicios_seccion_permiso: VERIFY con contadores distintos de 0"
 grep -q 'VERIFY hf1_trigger_function_not_security_definer = 4' "$tmp/out" || { echo "TEST FAIL: (i) sin el contador"; exit 1; }
+# (j) C7: una tabla de public con INSERT por COLUMNAS para authenticated (con RLS: la segunda capa no excusa el grant) -> db-assert-no-client-writes.sql
+fresh; printf '%s\n' "create table public.gate_probe_client_write (id integer primary key, nota text);" "alter table public.gate_probe_client_write enable row level security;" "grant insert (nota) on public.gate_probe_client_write to authenticated;" >> "$w/$rev"; mutated "$w/$rev"
+expect_fail "(j) escritura directa de cliente en una tabla de public" "db-assert-no-client-writes.sql"
+# (k) SI-1.4: la pendiente que cierra las 14 tablas heredadas ya no revoca examenes -> su VERIFY (cuenta 3: INSERT/UPDATE/DELETE de authenticated)
+si14=supabase/migrations/20261119100000_v1_client_write_revoke_baseline.sql
+fresh; sed -i '/^  public.examenes,$/d' "$w/$si14"; mutated "$w/$si14"
+expect_fail "(k) SI-1.4: examenes sigue con escritura de authenticated" "20261119100000_v1_client_write_revoke_baseline: VERIFY con contadores distintos de 0"
+grep -q 'VERIFY baseline_client_write_privilege = 3' "$tmp/out" || { echo "TEST FAIL: (k) sin el contador"; exit 1; }
 echo "db-pg17-gate.test OK ($n escenarios)"

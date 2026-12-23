@@ -1,0 +1,9 @@
+# SI-1.4 (si/integracion-1-4, 2026-11-19): higiene de grants de cliente del baseline. SOLO GATE: NO SE APLICA A MAIN NI SE REGISTRA EN
+# supabase_migrations (decision del propietario, 2026-11-19). En MAIN las 14 tablas ya estan en solo SELECT para anon/authenticated
+# (20261023100000 y 20261023100600, aplicadas a mano con GO); esta migracion solo existe para que baseline + pendientes reproduzca MAIN en el gate PG17.
+# Clase never: apply-main-migration.sh PARA en apply y en --record-only; solo admite --verify-only (lectura), p. ej. para comprobar MAIN:
+#   MANIFEST=ops/deploy/v1/main-migrations-2026-11-si14.manifest bash ops/deploy/v1/apply-main-migration.sh --verify-only supabase/migrations/20261119100000_v1_client_write_revoke_baseline.sql
+# lanzar-v1.sh no lee este manifiesto (solo main-migrations.manifest) y ademas salta toda clase que no sea apply/apply-or-record.
+# version  blob(git hash-object, 12)  predecesora  clase
+# Acta: docs/ledger/2026/11/2026-11-19-si-integracion-1-4.md. ROLLBACK: no recomendado (reabriria la escritura directa de clientes).
+20261119100000 838651493d02 20261115100200 never

@@ -971,6 +971,12 @@ components:
           oneOf:
             - type: 'null'
             - $ref: '#/components/schemas/AudioEnvelope'
+        enunciado:
+          type: [boolean, 'null']
+          description: 'true only for the STATEMENT IMAGE (tipo imagen), which a question of ANY type may have: show it with the statement, not as extra material. At most one per question.'
+        textoAlternativo:
+          type: [string, 'null']
+          description: 'Alternative text of the statement image; null for the other resources.'
     AudioEnvelope:
       type: object
       description: 'Computed ONCE at ingest. One UInt8 sample (0..255) per stepMs: RMS of the window centred on k*stepMs, normalised to the resource maximum; base64.'

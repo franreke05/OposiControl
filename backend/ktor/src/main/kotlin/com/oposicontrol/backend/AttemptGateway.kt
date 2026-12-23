@@ -168,6 +168,9 @@ internal data class RevisionResource(
     val bytes: JsonElement? = null,
     val durationMs: JsonElement? = null,
     val envelope: JsonElement? = null,
+    /** Solo la imagen del enunciado (petición 6 de contenido) lleva estas dos claves. */
+    val enunciado: Boolean = false,
+    val alt: String? = null,
 )
 
 @Serializable

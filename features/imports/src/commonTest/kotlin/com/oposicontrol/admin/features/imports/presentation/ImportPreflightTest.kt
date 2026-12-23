@@ -352,13 +352,13 @@ class ImportPreflightTest {
     }
 
     @Test
-    fun `una duplicada de lote solo ofrece omitir`() {
+    fun `una duplicada de lote ofrece omitir o mantener las dos`() {
         val item = row(duplicate = ContentImportDuplicate("lote", null, "", "s-1"))
         val actions = importRowActions(item, batchPublished = false)
         assertTrue(actions.canSkip)
         assertNull(actions.linkLabel)
         assertNull(actions.linkQuestionId)
-        assertEquals("El PDF trae esta pregunta dos veces: omite una de las dos.", importRowProblem(item))
+        assertEquals("El PDF trae esta pregunta dos veces: omite una de las dos o, si el examen la repite de verdad, mantén las dos.", importRowProblem(item))
     }
 
     @Test

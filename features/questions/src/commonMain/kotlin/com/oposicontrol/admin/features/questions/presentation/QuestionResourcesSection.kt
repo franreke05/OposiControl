@@ -48,6 +48,8 @@ import com.oposicontrol.admin.core.ui.theme.Spacing
 import com.oposicontrol.admin.domain.model.QuestionDetail
 import com.oposicontrol.admin.domain.model.QuestionResource
 import com.oposicontrol.admin.domain.model.QuestionResourceType
+import com.oposicontrol.admin.domain.model.statementImage
+import com.oposicontrol.admin.domain.model.supportResources
 import com.oposicontrol.admin.domain.repository.QuestionResourceKind
 import org.koin.mp.KoinPlatform
 
@@ -81,7 +83,7 @@ internal fun QuestionResourcesSection(
     // así que la fila y su recurso se emparejan por posición. Emparejarlos por
     // título —como se hacía para elegir el icono— fallaba en cuanto dos recursos se
     // llamaban igual, y con «Recurso sin título» eso es lo normal.
-    val resources = detail?.resources.orEmpty().sortedBy { it.sortOrder }
+    val resources = detail?.resources.orEmpty().supportResources().sortedBy { it.sortOrder }
     // «Abrir» solo para archivos de NUESTRO Storage (URL firmada del bucket privado): cualquier otra URL de la base no
     // se entrega al sistema. Sin configuración (Koin sin arrancar, vistas de prueba) no se abre nada.
     val config = remember { KoinPlatform.getKoinOrNull()?.getOrNull<AppConfig>() }
@@ -127,7 +129,7 @@ internal fun QuestionResourcesSection(
                     )
                 }
             }
-            if (detail != null && detail.lacksRequiredAudio()) {
+            if (detail != null && detail.lacksRequiredMedia()) {
                 Text(
                     text = QUESTION_IMMERSIVE_NEEDS_AUDIO,
                     style = MaterialTheme.typography.bodySmall,
@@ -152,11 +154,64 @@ internal fun QuestionResourcesSection(
         }
     }
 
+}
+
+/**
+ * La imagen del enunciado (petición 6): opcional, una por pregunta y para cualquier tipo.
+ *
+ * Es una fila más de `recursos_pregunta`, así que reutiliza la subida, la firma y la fila
+ * de los recursos; lo que cambia es que se marca como enunciado y exige texto alternativo.
+ */
+@Composable
+internal fun QuestionStatementImageBlock(state: QuestionsState, onIntent: (QuestionsIntent) -> Unit, detail: QuestionDetail?) {
+    val tokens = GlassTheme.tokens
+    val image = detail?.resources?.statementImage()
+    val config = remember { KoinPlatform.getKoinOrNull()?.getOrNull<AppConfig>() }
+    val canEdit = state.canEditStatementImage()
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+        if (image != null) {
+            QuestionResourceRowView(
+                resource = image,
+                row = questionResourceRows(listOf(image)) { MediaUrlPolicy.isOpenableStorageObject(it, config) }.single()
+                    .copy(title = "Imagen del enunciado"),
+                canDelete = canEdit,
+                busy = state.resourceDeleteState is UiAsync.Loading,
+                onIntent = onIntent,
+            )
+            Text(text = "Texto alternativo: ${image.description.orEmpty()}", style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
+            Text(text = QUESTION_STATEMENT_IMAGE_NOTICE, style = MaterialTheme.typography.bodySmall, color = tokens.warningInk)
+        }
+        if (canEdit) {
+            SecondaryButton(
+                text = if (image == null) "Añadir imagen al enunciado" else "Cambiar la imagen",
+                size = ButtonSize.COMPACT,
+                onClick = { onIntent(QuestionsIntent.RequestStatementImage) },
+                icon = { AppIconImage(AppIcon.UPLOAD, size = 13.dp) },
+            )
+        } else {
+            Text(
+                text = "Guarda la pregunta para poder añadirle una imagen al enunciado.",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.textSecondary,
+            )
+        }
+        // En una inmersiva los errores ya los enseña la sección de Recursos.
+        if (!questionShowsResources(state.draftType)) {
+            listOf(state.resourceSaveState, state.resourceDeleteState).filterIsInstance<UiAsync.Error>().firstOrNull()?.let {
+                Text(text = it.error.humanMessage(), style = MaterialTheme.typography.bodySmall, color = tokens.dangerInk)
+            }
+        }
+    }
+}
+
+/** El alta y el archivado, comunes a los recursos y a la imagen del enunciado. */
+@Composable
+internal fun QuestionResourceDialogs(state: QuestionsState, onIntent: (QuestionsIntent) -> Unit, detail: QuestionDetail?) {
     if (state.showResourceDialog) {
         QuestionResourceDialog(state, onIntent)
     }
     state.deleteResourceId?.let { resourceId ->
-        val title = resources.firstOrNull { it.id == resourceId }?.title?.trim()?.ifBlank { null }
+        val title = detail?.resources.orEmpty().firstOrNull { it.id == resourceId }?.title?.trim()?.ifBlank { null }
         ConfirmDialog(
             // Archivar y no borrar, que es lo que hace la ruta: la fila se queda y
             // deja de listarse. Y hoy no hay forma de desarchivarla, así que se dice.
@@ -375,12 +430,12 @@ private fun QuestionResourceDialog(state: QuestionsState, onIntent: (QuestionsIn
                 verticalArrangement = Arrangement.spacedBy(Spacing.md),
             ) {
                 Text(
-                    text = "Añadir recurso",
+                    text = if (form.statementImage) "Imagen del enunciado" else "Añadir recurso",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = tokens.textPrimary,
                 )
-                QuestionSelect(
+                if (!form.statementImage) QuestionSelect(
                     selectedLabel = questionResourceKindLabel(form.kind),
                     // Los tres tipos que se pueden crear y ninguno más: ver
                     // `QuestionResourceKind`. Un recurso antiguo de PDF, texto o
@@ -393,7 +448,7 @@ private fun QuestionResourceDialog(state: QuestionsState, onIntent: (QuestionsIn
                     enabled = !saving,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                QuestionTextField(
+                if (!form.statementImage) QuestionTextField(
                     label = "Título",
                     value = form.title,
                     onValueChange = { onIntent(QuestionsIntent.UpdateResourceTitle(it)) },
@@ -401,10 +456,10 @@ private fun QuestionResourceDialog(state: QuestionsState, onIntent: (QuestionsIn
                     enabled = !saving,
                 )
                 QuestionTextField(
-                    label = "Descripción",
+                    label = if (form.statementImage) "Texto alternativo" else "Descripción",
                     value = form.description,
                     onValueChange = { onIntent(QuestionsIntent.UpdateResourceDescription(it)) },
-                    placeholder = "Opcional",
+                    placeholder = if (form.statementImage) "Qué se ve en la imagen, sin dar la respuesta" else "Opcional",
                     enabled = !saving,
                 )
                 QuestionResourceFileField(
@@ -459,6 +514,11 @@ private fun QuestionResourceFileField(
             fontWeight = FontWeight.SemiBold,
             color = tokens.textPrimary,
         )
+        Text(
+            text = form.kind.formatHint(),
+            style = MaterialTheme.typography.bodySmall,
+            color = tokens.textSecondary,
+        )
         if (!picker.available) {
             Text(
                 text = QUESTION_RESOURCE_PICKER_UNAVAILABLE_NOTE,
@@ -499,6 +559,9 @@ private fun QuestionResourceFileField(
                     onClick = { onIntent(QuestionsIntent.ClearResourceFile) },
                     enabled = !saving,
                 )
+            }
+            form.fileSizeError()?.let { tooBig ->
+                Text(text = tooBig, style = MaterialTheme.typography.bodySmall, color = tokens.dangerInk)
             }
         }
         Text(

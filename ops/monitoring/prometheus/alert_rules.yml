@@ -1,8 +1,11 @@
 # Alertas del stack de produccion. SOLO metricas que existen hoy en el codigo:
 #   - ktor_http_server_requests_seconds_{count,sum,bucket}  (MicrometerMetrics, PrometheusMetrics.kt; etiquetas status, route, method)
+#     PS/B2: tramos FIJOS le=0.05,0.1,0.25,0.5,1,2.5,5,10,+Inf (HTTP_LATENCY_SLO_SECONDS). Los umbrales p95 > 1 s y p99 > 5 s
+#     coinciden con un borde; si se cambia un umbral, anadir su borde alli (si no, histogram_quantile interpola a ciegas).
 #   - jvm_memory_used_bytes / jvm_memory_max_bytes, jvm_gc_pause_seconds_*, jvm_threads_live_threads (binders JVM de Micrometer)
 #   - up (Prometheus)
 #   - upstream_supabase_up (gauge de la sonda de readiness, PrometheusMetrics.kt) y upstream_response_wire_bytes_total
+#   - audit_write_failures_total, jwks_refresh_failures_total, session_revocation_failures_total (grupo security, C3)
 # NO existen aun (hueco documentado en docs/engineering/RUNTIME_DECISIONS.md): metrica de latencia/errores hacia Supabase,
 # gauge de readiness, metricas del limitador/Valkey, metricas de worker. No se alerta sobre ellas.
 groups:
@@ -189,3 +192,79 @@ groups:
         annotations:
           summary: "Recuperacion de avisos de App Store (Notification History) a medias desde hace 6 horas"
           description: "tienda_sondeo guarda un paginationToken que no se termina de leer. Revisar los logs 'store apple history' del trabajo y la App Store Server API."
+
+  # C3 (seguridad, plan 2026-11-19). Umbrales INICIALES, a revisar con el trafico real (hoy decenas de usuarios activos):
+  # se eligen muy por encima del ruido normal para que solo salte un abuso o un fallo. Rutas por PREFIJO (regex) para no
+  # depender del formato exacto de la etiqueta `route` de Micrometer. Contadores nuevos (aparecen tras su primer incremento;
+  # sin serie = sin alerta): jwks_refresh_failures_total (AppV1Routes.kt), session_revocation_failures_total
+  # (SessionRevocation.kt); audit_write_failures_total ya existia (AdminAuditLog.kt).
+  - name: security
+    rules:
+      # Fuerza bruta / relleno de credenciales: >0.5 respuestas 401/403/429 por segundo en /v1/auth durante 10 min (>300 fallos).
+      - alert: AuthFailureSpike
+        expr: sum(rate(ktor_http_server_requests_seconds_count{route=~"/v1/auth/.*", status=~"401|403|429"}[5m])) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pico de fallos de autenticacion en /v1/auth"
+          description: "{{ $value | humanize }} fallos/s durante 10 min. Revisar IPs en los logs de Caddy (fuerza bruta o relleno de credenciales)."
+
+      # Limitadores (unos 40) rechazando: >1 respuesta 429 por segundo en un perfil durante 10 min.
+      - alert: RateLimitedSpike
+        expr: sum by (profile) (rate(ktor_http_server_requests_seconds_count{status="429"}[5m])) > 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Muchas respuestas 429 en el perfil {{ $labels.profile }}"
+          description: "{{ $value | humanize }} rechazos/s por limite durante 10 min: abuso, un cliente en bucle o un limite demasiado bajo."
+
+      # Volumen anomalo de cambios de admin: >300 mutaciones en 15 min (el limitador deja 120/min por administrador).
+      - alert: AdminMutationVolumeHigh
+        expr: sum(increase(ktor_http_server_requests_seconds_count{route=~"/api/v1/admin/.*", method=~"POST|PUT|PATCH|DELETE"}[15m])) > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Volumen anomalo de cambios en el panel de administracion"
+          description: "{{ $value | humanize }} mutaciones admin en 15 min. Confirmar en auditoria_log que es un trabajo legitimo (importacion masiva) y no una cuenta comprometida."
+
+      # Una accion admin hecha SIN rastro (auditoria no obligatoria fallida): cualquier caso.
+      - alert: AdminAuditWriteLost
+        expr: sum(increase(audit_write_failures_total{required="false"}[15m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Acciones de administracion sin fila de auditoria"
+          description: "{{ $value | humanize }} escrituras de auditoria_log fallidas en 15 min con la accion YA hecha. Buscar 'auditoria fallida' en los logs de control."
+
+      # Auditoria obligatoria (dinero, roles, bajas) fallando: las mutaciones se rechazan (el panel ve errores).
+      - alert: AdminAuditWriteRejectingMutations
+        expr: sum(increase(audit_write_failures_total{required="true"}[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "La auditoria obligatoria falla y bloquea cambios de administracion"
+          description: "{{ $value | humanize }} mutaciones rechazadas en 15 min por no poder auditarlas. Revisar Supabase (auditoria_log)."
+
+      # JWKS de Supabase sin poder refrescarse: >3 intentos fallidos en 10 min sostenido (se sirven claves en cache; una
+      # rotacion de claves dejaria de verse).
+      - alert: JwksRefreshFailing
+        expr: sum(increase(jwks_refresh_failures_total[10m])) > 3
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No se puede refrescar el JWKS de Supabase"
+          description: "{{ $value | humanize }} descargas fallidas en 10 min. Con cache vacia cada peticion autenticada es 503. Ver logs OC-KTOR-JWT."
+
+      # Lista de sesiones revocadas (Valkey) fallando: comprobaciones = 503 fail-closed; escrituras = una revocacion perdida.
+      - alert: SessionRevocationFailures
+        expr: sum by (op) (increase(session_revocation_failures_total[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Fallos de la lista de sesiones revocadas (op={{ $labels.op }})"
+          description: "Valkey no responde a la deny-list. check = peticiones autenticadas en 503; write = un logout/baja/cambio de contrasena sin revocar el token vivo."

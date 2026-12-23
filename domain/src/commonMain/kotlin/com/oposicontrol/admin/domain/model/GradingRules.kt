@@ -140,8 +140,15 @@ object GradingRulesValidator {
 
 /** Códigos de aviso/problema que devuelve `admin_official_rules_check`, con su explicación en lenguaje de operador. */
 object GradingCheckTexts {
+    const val RESERVE_TARGET_NOT_ANNULLED_TEXT: String =
+        "Hay una reserva asignada a una pregunta que no está anulada: no se usará mientras esa pregunta no se anule. No bloquea."
+    const val ANNULLED_WITHOUT_RESERVE_TEXT: String =
+        "Hay más preguntas anuladas que reservas: las que se quedan sin reserva no puntúan. No bloquea, y la nota máxima sigue siendo 10."
+
     fun problem(code: String): String = when (code) {
+        // Solo una base anterior a 20261222100000 lo da todavía; ahora es el aviso ANNULLED_WITHOUT_RESERVE.
         "REEMPLAZO_NOT_ENOUGH_RESERVES" -> "Hay más preguntas anuladas que reservas utilizables: el examen no se puede publicar así."
+        "RESERVE_TARGET_INVALID" -> "Una reserva sustituye a otra reserva: elige una pregunta principal."
         "RESERVE_ORDER_GAPS" -> "El orden de las reservas tiene huecos: tiene que ser 1, 2, 3…"
         "RESERVE_WITHOUT_MAIN" -> "Hay reservas pero ninguna pregunta principal."
         "RESERVE_BEFORE_MAIN" -> "Una reserva está colocada antes de la última pregunta principal."
@@ -152,6 +159,8 @@ object GradingCheckTexts {
     fun warning(code: String): String = when (code) {
         "MORE_RESERVES_THAN_MAX" -> "Hay más reservas de las habituales (normalmente 3). No bloquea."
         "ANNULLED_RESERVE_SKIPPED" -> "Una reserva está anulada: se salta y se usa la siguiente."
+        "RESERVE_TARGET_NOT_ANNULLED" -> RESERVE_TARGET_NOT_ANNULLED_TEXT
+        "ANNULLED_WITHOUT_RESERVE" -> ANNULLED_WITHOUT_RESERVE_TEXT
         else -> "Aviso del servidor sin descripción."
     }
 }

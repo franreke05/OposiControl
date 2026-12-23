@@ -313,6 +313,48 @@ class RafagaParserRulesTest {
         }
     }
 
+    /** Petición 2026-12-22: «estado: febril» dentro del enunciado es enunciado; se conserva entero y avisa. */
+    @Test
+    fun aStatementLineThatLooksLikeAKeyStaysInTheStatementWithAWarning() {
+        listOf(
+            "estado: febril y con tos", "Estado: febril y con tos", "ESTADO: febril y con tos", "ESTADO DE ALARMA EN 2020",
+            "fuente: hídrica", "respuesta: inmunitaria", "razonamiento: clínico", "b: segundo dato",
+        ).forEach { linea ->
+            val parsed = parseQuestionBlocks(pdfText(bloque(titulo = "Paciente de 40 años\n$linea\n¿Qué hace?")), "rafaga")
+
+            val pregunta = assertNotNull(parsed.preguntas.singleOrNull(), "«$linea»: ${parsed.bloquesConError.map { it.detalle }}")
+            assertEquals("Paciente de 40 años\n$linea\n¿Qué hace?", pregunta.titulo)
+            assertEquals("Diez días", pregunta.opciones.first().second, "las opciones no se mueven")
+            assertEquals(keyKeptAsTextWarning(linea), pregunta.advertencia, "«$linea»")
+            assertFalse(pregunta.anulada)
+        }
+        val explicacion = parseQuestionBlocks(pdfText(bloque(extra = "RAZONAMIENTO: Exploración.\nEstado: estable.")), "razonada").preguntas.single()
+        assertEquals("Exploración.\nEstado: estable.", explicacion.razonamiento)
+        assertEquals(keyKeptAsTextWarning("Estado: estable."), explicacion.advertencia)
+    }
+
+    /** Lo que recuerda a una anulación sigue siendo un error también dentro del enunciado; y una clave con mayúscula inicial también. */
+    @Test
+    fun anAnnulmentIsNeverSwallowedByTheStatement() {
+        listOf(
+            "Estado: Anulada", "estado: anulada", "ESTADO ANULADA", "ANULADA", "estado: nula", "ESTADO: ANULDA", "ESTADO: ANUALDA", "Estado: anluada", "motivo_anulacion: tribunal",
+            "Fuente: BOE", "a: opción", "titulo: otro",
+        ).forEach { linea ->
+            val parsed = parseQuestionBlocks(pdfText(bloque(titulo = "Paciente de 40 años\n$linea")), "rafaga")
+
+            assertTrue(parsed.preguntas.isEmpty(), "«$linea» se aceptó")
+            assertEquals("Paciente de 40 años", parsed.bloquesConError.single().titulo, "«$linea»")
+        }
+    }
+
+    /** «CORRECTA:» nunca ha sido una clave: es texto normal, sin aviso. */
+    @Test
+    fun correctaIsPlainText() {
+        val pregunta = parseQuestionBlocks(pdfText(bloque(titulo = "Señale la opción\nCORRECTA: solo una")), "rafaga").preguntas.single()
+        assertEquals("Señale la opción\nCORRECTA: solo una", pregunta.titulo)
+        assertNull(pregunta.advertencia)
+    }
+
     @Test
     fun aPlainNoteInProseIsStillContinuationAndLegacyKeysAreStillRejected() {
         val nota = parseQuestionBlocks(

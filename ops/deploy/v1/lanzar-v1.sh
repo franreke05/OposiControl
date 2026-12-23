@@ -10,6 +10,7 @@
 # Fases (en este orden; cada una se puede repetir):
 #   comprobar   F2.1-F2.3  capacidad del VPS, redeploy-rolling.sh, nombres de variables de entorno     (solo lectura)
 #   caddy       F2.2b      Caddy del host sin expulsion pasiva (copia, diff, sudo, validate, reload)     (escribe, GO-2b)
+#   alertas     reglas de Prometheus del SHA (copia, validacion con promtool y recarga)                  (escribe)
 #   imagen      F2.4-F2.5  construir la imagen del SHA, comprobarla y cargarla en el servidor SIN arrancar
 #   backup      F3.2       volcado logico de MAIN a ~/.oposibots-gate/backups/ con SHA256SUMS          (lee MAIN)
 #   restaurar-prueba F3.3  restaura el ultimo volcado en un PG17 temporal local y compara filas por tabla con MAIN
@@ -26,8 +27,10 @@ API="${OPOSI_API_URL:-https://api.oposibots.es}"
 SSH_BIN="${OPOSI_SSH_BIN:-/c/Windows/System32/OpenSSH/ssh.exe}"; [ -x "$SSH_BIN" ] || SSH_BIN=ssh
 PG_IMAGE="public.ecr.aws/supabase/postgres:17.6.1.171"
 ENV_DIR='~/oposibots-stack/env'
-OLD_BOT="oposicontrol-backend:cfa2e14afc8e"
-OLD_CONTROL="oposicontrol-backend:d922357e84d3"
+# Vuelta atras: pasar OLD_BOT/OLD_CONTROL con la imagen que corria antes del despliegue (paso8 la guarda). Los valores
+# por defecto son las imagenes PRE-V1: solo valen si MAIN NO tiene migraciones V1.
+OLD_BOT="${OLD_BOT:-oposicontrol-backend:cfa2e14afc8e}"
+OLD_CONTROL="${OLD_CONTROL:-oposicontrol-backend:d922357e84d3}"
 REPO="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "$REPO"
 
@@ -105,6 +108,20 @@ caddy)
       else sudo cp -a $b /etc/caddy/Caddyfile; echo "ERROR: no valida; restaurado $b"; exit 1; fi
       echo "max_fails/fail_duration restantes: $(sudo grep -c -E "max_fails|fail_duration" /etc/caddy/Caddyfile || true)"'
   curl -s -o /dev/null -w "health/live -> %{http_code}\n" "$API/health/live"
+  ;;
+
+alertas)
+  need_sha
+  P="$(r 'docker ps --format "{{.Names}}" | grep -m1 prometheus' || true)"; [ -n "$P" ] || { echo "ERROR: no hay ningun Prometheus en marcha."; exit 1; }
+  titulo "Reglas de alerta de Prometheus"
+  rules="$(r "docker inspect $P --format '{{range .Mounts}}{{if eq .Destination \"/etc/prometheus/alert_rules.yml\"}}{{.Source}}{{end}}{{end}}'")"
+  [ -n "$rules" ] || { echo "ERROR: $P no monta alert_rules.yml; pegalo a OposiControl."; exit 1; }
+  confirmar ALERTAS "copiar $rules a .bak-<fecha>, instalar las del SHA, validarlas y recargar Prometheus (si no validan, se restauran)"
+  "$SSH_BIN" -o BatchMode=yes "$HOST" 'cat > /tmp/alert_rules.v1.yml' < ops/monitoring/prometheus/alert_rules.yml
+  # `cat >` y no `mv`: el fichero esta montado por inodo en el contenedor.
+  r "set -e; b=$rules.bak-\$(date +%Y%m%d%H%M); cp -a $rules \$b; cat /tmp/alert_rules.v1.yml > $rules
+     if docker exec $P promtool check rules /etc/prometheus/alert_rules.yml; then docker kill -s HUP $P >/dev/null; echo \"ok: recargado (copia \$b)\"
+     else cat \$b > $rules; echo \"ERROR: no validan; restauradas\"; exit 1; fi"
   ;;
 
 imagen)
@@ -271,7 +288,7 @@ humo)
 
 imagenes-anteriores)
   titulo "R-0/R-1: volver a $OLD_BOT (bots) y $OLD_CONTROL (control)"
-  echo "ATENCION: solo vale si MAIN NO tiene migraciones V1 (o ya se deshicieron con sus ROLLBACK, seccion 7)."
+  echo "ATENCION: sin OLD_BOT/OLD_CONTROL explicitos son las imagenes PRE-V1, que solo valen si MAIN NO tiene migraciones V1. Tras la 1.4: OLD_BOT=<imagen paso 7> OLD_CONTROL=<imagen paso 7>."
   confirmar VOLVER "poner BACKEND_IMAGE=$OLD_BOT y CONTROL_IMAGE=$OLD_CONTROL en compose.env y arrancar los tres Ktor"
   C="$(compose_cmd)"
   r "cd $ENV_DIR && cp -a compose.env compose.env.bak-$(date +%Y%m%d%H%M) && sed -i -e 's|^BACKEND_IMAGE=.*|BACKEND_IMAGE=$OLD_BOT|' compose.env && \
