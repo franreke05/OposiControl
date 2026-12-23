@@ -1033,7 +1033,7 @@ class ExamWorkspacePresentationTest {
                 assertFalse(line.lowercase().contains(deictico), "«$deictico» no señala nada desde el resumen: $line")
             }
         }
-        assertTrue(examInformationLines.any { it.contains("todavía no funciona") })
+        assertFalse(examInformationLines.any { it.contains("no funciona") }, "Crear y editar preguntas ya funciona")
     }
 
     // -----------------------------------------------------------------------

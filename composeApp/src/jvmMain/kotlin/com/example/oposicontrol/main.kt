@@ -78,6 +78,8 @@ private val SENTRY_PRIVATE_TEXT = listOf(
     Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+") to "[correo]",
     Regex("eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_.-]+") to "[token]",
     Regex("(?i)bearer\\s+\\S+") to "Bearer [token]",
+    Regex("(?i)((?:refresh|access|id)_token[\"']?\\s*[:=]\\s*[\"']?)[A-Za-z0-9._~+/-]+") to "$1[token]",
+    Regex("Key \\((.{1,300}?)\\)=\\(.{0,500}?\\)(?=\\s|$|[.,;])") to "Key ($1)=([dato])",
     Regex("sb_(?:secret|publishable)_[A-Za-z0-9_-]+") to "[clave]",
 )
 

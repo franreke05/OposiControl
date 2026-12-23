@@ -13,6 +13,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
 import java.time.Duration
+import java.util.concurrent.TimeUnit
 
 /** Lo que Sentry dice ahora. [issues] `null` = no se ha podido leer; lista vacía = ningún error sin resolver. */
 internal data class SentryReading(val configured: Boolean, val issues: List<AdminSentryIssueDto>? = null)
@@ -39,7 +40,8 @@ internal class SentryIssuesGateway(
 ) : SentryIssuesProvider {
     private val endpoint = URI.create(
         "${apiUrl.trimEnd('/')}/api/0/organizations/$organization/issues/" +
-            "?query=${URLEncoder.encode("is:unresolved", StandardCharsets.UTF_8)}&statsPeriod=14d&sort=date&limit=$SENTRY_ISSUES_LIMIT",
+            // project=-1: todos los proyectos. Sin ello Sentry solo mira los del equipo de quien creó el token y puede contestar [].
+            "?project=-1&query=${URLEncoder.encode("is:unresolved", StandardCharsets.UTF_8)}&statsPeriod=14d&sort=date&limit=$SENTRY_ISSUES_LIMIT",
     )
     private var cachedAtMillis: Long? = null
     private var cached = SentryReading(configured = true)
@@ -61,7 +63,13 @@ internal class SentryIssuesGateway(
             .header("Accept", "application/json")
             .GET()
             .build()
-        val response = client.send(request, HttpResponse.BodyHandlers.ofString())
+        // El timeout de la petición no cubre la lectura del cuerpo: el tope de verdad es este `get`.
+        val pending = client.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+        val response = try {
+            pending.get(requestTimeout.toMillis() + 1_000, TimeUnit.MILLISECONDS)
+        } finally {
+            pending.cancel(true)
+        }
         if (response.statusCode() !in 200..299) null else parseSentryIssues(response.body())
     }.getOrNull()
 

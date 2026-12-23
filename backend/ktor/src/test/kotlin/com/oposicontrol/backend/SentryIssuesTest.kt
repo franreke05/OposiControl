@@ -38,12 +38,34 @@ class SentryIssuesTest {
         assertEquals(2, hits.get())
         assertEquals("Bearer token-sintetico", seen.first().second)
         assertFalse("token-sintetico" in seen.first().first)
-        assertTrue(seen.first().first.startsWith("/api/0/organizations/org-prueba/issues/?query=is%3Aunresolved"))
+        assertTrue(seen.first().first.startsWith("/api/0/organizations/org-prueba/issues/?project=-1&query=is%3Aunresolved"))
     }
 
     @Test
     fun aRejectedTokenIsNoReadingNotZeroErrors() = withServer(401) { url, _, _ ->
         assertEquals(SentryReading(configured = true, issues = null), SentryIssuesGateway(url, "org-prueba", "x").read())
+    }
+
+    @Test
+    fun aStalledBodyDoesNotHangTheScreen() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.createContext("/") { exchange ->
+            exchange.sendResponseHeaders(200, 1_000)
+            exchange.responseBody.write('['.code)
+            exchange.responseBody.flush()
+            release.await()
+        }
+        server.start()
+        try {
+            val started = System.nanoTime()
+            val url = "http://127.0.0.1:${server.address.port}"
+            assertNull(SentryIssuesGateway(url, "org-prueba", "x", requestTimeout = java.time.Duration.ofMillis(200)).read().issues)
+            assertTrue(System.nanoTime() - started < 5_000_000_000)
+        } finally {
+            release.countDown()
+            server.stop(0)
+        }
     }
 
     @Test

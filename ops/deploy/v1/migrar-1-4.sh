@@ -3,7 +3,8 @@
 # (apply-main-migration.sh: blob del manifiesto, predecesora, transaccion, VERIFY = 0 y registro). Los Ktor siguen en marcha.
 #   bash ops/deploy/v1/migrar-1-4.sh ensayo [carpeta]   # sobre el ultimo volcado, en un PG17 temporal de este equipo; no toca MAIN
 #   bash ops/deploy/v1/migrar-1-4.sh main               # MAIN (lo ejecuta SOLO el propietario, con MAIN_DB_URL y un volcado de hoy)
-# Se puede repetir: lo ya registrado se salta. Si una falla, se para y las siguientes no se tocan.
+# Se puede repetir: lo ya registrado se salta. Si una falla, se para y las siguientes no se tocan. Si se corto la red DESPUES de
+# aplicar y ANTES de registrar, repetir da error («already exists»): ver «Si algo se corta» en docs/engineering/PUBLICAR_1_4.md.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 D=ops/deploy/v1
@@ -34,6 +35,12 @@ ensayo)
   BK="${2:-$(ls -d "$HOME"/.oposibots-gate/backups/main-ndiooyyqtaeysnedywer-* 2>/dev/null | sort | tail -1)}"
   for x in roles.sql schema.sql data.sql migrations_history.dump; do [ -f "$BK/$x" ] || { echo "ERROR: falta $x en '$BK' (antes: lanzar-v1.sh backup)"; exit 1; }; done
   ( cd "$BK" && sha256sum -c --quiet SHA256SUMS )
+  # Un COPY que falla deja su tabla vacia y el ensayo no probaria nada: hace falta la comparacion de filas de restaurar-prueba.
+  [ -f "$BK/conteo-diff.txt" ] || { echo "ERROR: antes ejecuta lanzar-v1.sh restaurar-prueba (compara las filas de esta copia)"; exit 1; }
+  if [ -s "$BK/conteo-diff.txt" ] && [ "${ACEPTO_DIFERENCIAS:-}" != 1 ]; then
+    echo "ERROR: la copia no tiene las mismas filas que MAIN:"; cat "$BK/conteo-diff.txt"
+    echo "Si solo son filas escritas despues de la copia, repite con ACEPTO_DIFERENCIAS=1."; exit 1
+  fi
   echo "Ensayo sobre $BK"
   docker rm -f "$C" >/dev/null 2>&1 || true
   trap 'docker rm -f v1-4-ensayo >/dev/null 2>&1 || true' EXIT
