@@ -174,6 +174,18 @@ internal data class SystemMetricsSnapshot(
     val ramPercent: Double?,
     val apiLatencyMs: Long?,
     val errors24h: Long?,
+    val host: HostReading = HostReading(),
+)
+
+/** El VPS segun Node Exporter. Cada campo falla por separado: `null` = sin lectura. */
+internal data class HostReading(
+    val diskTotalBytes: Long? = null,
+    val diskFreeBytes: Long? = null,
+    val ramTotalBytes: Long? = null,
+    val ramFreeBytes: Long? = null,
+    val cores: Long? = null,
+    val load5m: Double? = null,
+    val bootEpochSeconds: Double? = null,
 )
 
 /**
@@ -323,12 +335,20 @@ internal class PrometheusSystemMetricsGateway(
         fetchAsync(promql).thenApply { body -> body?.let { parsePrometheusVector(it, json) } }
 
     override fun snapshot(): SystemMetricsSnapshot {
-        // Las cuatro consultas salen a la vez: si Prometheus no responde, el
-        // endpoint administrativo espera un único timeout, no cuatro seguidos.
+        // Todas las consultas salen a la vez: si Prometheus no responde, el
+        // endpoint administrativo espera un único timeout, no uno por consulta.
         val cpu = queryAsync(CPU_QUERY)
         val ram = queryAsync(RAM_QUERY)
         val latency = queryAsync(API_LATENCY_QUERY)
         val errors = queryAsync(ERRORS_24H_QUERY)
+        val diskTotal = queryAsync(HOST_DISK_TOTAL_QUERY)
+        val diskFree = queryAsync(HOST_DISK_FREE_QUERY)
+        val ramTotal = queryAsync(HOST_RAM_TOTAL_QUERY)
+        val ramFree = queryAsync(HOST_RAM_FREE_QUERY)
+        val cores = queryAsync(HOST_CORES_QUERY)
+        val load = queryAsync(HOST_LOAD_QUERY)
+        val boot = queryAsync(HOST_BOOT_QUERY)
+        fun CompletableFuture<Double?>.count(): Long? = join().finiteOrNull()?.takeIf { it >= 0.0 }?.roundToLong()
         // Cada valor pasa por finiteOrNull() antes de cualquier otra operación:
         // NaN/±Infinity nunca deben llegar a coerceIn/roundToLong, que los
         // dejarían pasar (coerceIn) o los convertirían en un Long inventado
@@ -338,6 +358,15 @@ internal class PrometheusSystemMetricsGateway(
             ramPercent = ram.join().finiteOrNull()?.coerceIn(0.0, 100.0),
             apiLatencyMs = latency.join().finiteOrNull()?.takeIf { it >= 0.0 }?.times(1_000)?.roundToLong(),
             errors24h = errors.join().finiteOrNull()?.takeIf { it >= 0.0 }?.roundToLong(),
+            host = HostReading(
+                diskTotalBytes = diskTotal.count(),
+                diskFreeBytes = diskFree.count(),
+                ramTotalBytes = ramTotal.count(),
+                ramFreeBytes = ramFree.count(),
+                cores = cores.count()?.takeIf { it > 0 },
+                load5m = load.join().finiteOrNull()?.takeIf { it >= 0.0 },
+                bootEpochSeconds = boot.join().finiteOrNull()?.takeIf { it > 0.0 },
+            ),
         )
     }
 
@@ -682,6 +711,15 @@ internal const val CPU_QUERY =
     "100 - (avg(rate(node_cpu_seconds_total{mode=\"idle\"}[5m])) * 100)"
 internal const val RAM_QUERY =
     "100 * (1 - (sum(node_memory_MemAvailable_bytes) / sum(node_memory_MemTotal_bytes)))"
+// El VPS (job `node`, host-exporters.yml). `max` porque el mismo disco puede salir montado mas de una vez.
+private const val HOST_ROOT = "{mountpoint=\"/\",fstype!~\"tmpfs|overlay|squashfs\"}"
+internal const val HOST_DISK_TOTAL_QUERY = "max($NODE_FILESYSTEM_SIZE_BYTES$HOST_ROOT)"
+internal const val HOST_DISK_FREE_QUERY = "max($NODE_FILESYSTEM_AVAIL_BYTES$HOST_ROOT)"
+internal const val HOST_RAM_TOTAL_QUERY = "max(node_memory_MemTotal_bytes)"
+internal const val HOST_RAM_FREE_QUERY = "max(node_memory_MemAvailable_bytes)"
+internal const val HOST_CORES_QUERY = "count(count by (cpu) (node_cpu_seconds_total))"
+internal const val HOST_LOAD_QUERY = "max(node_load5)"
+internal const val HOST_BOOT_QUERY = "max(node_boot_time_seconds)"
 internal const val API_LATENCY_QUERY =
     "histogram_quantile(0.95, sum by (le) (rate(ktor_http_server_requests_seconds_bucket{route!=\"/metrics\"}[5m])))"
 // ---------- Replicas, alertas y trafico de Supabase ----------

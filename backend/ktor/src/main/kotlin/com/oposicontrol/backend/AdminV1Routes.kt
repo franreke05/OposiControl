@@ -4343,6 +4343,7 @@ class AdminV1Gateway private constructor(
         systemMetrics as? SystemTopologyProvider ?: PrometheusSystemMetricsGateway.fromEnvironment(),
     /** La sonda cacheada de `/health/ready` (30 s por réplica), no una consulta nueva por cada apertura del estado. */
     private val supabaseReadiness: () -> String = ::checkSupabaseReadiness,
+    private val sentryIssues: SentryIssuesProvider = SentryIssuesGateway.fromEnvironment(),
 ) {
     /**
      * Migrado a [SupabaseRequestTransport] (FASE 1).
@@ -8560,6 +8561,19 @@ class AdminV1Gateway private constructor(
                 prometheusResponde = topology.prometheusResponded ||
                     listOf(cpuPercent, ramPercent, metrics.apiLatencyMs, metrics.errors24h).any { it != null },
             ),
+            sentry = runCatching { sentryIssues.read() }.getOrNull()?.let { AdminSentryDto(it.configured, it.issues) },
+            servidor = metrics.host.takeIf { it != HostReading() }?.let { host ->
+                AdminSystemServerDto(
+                    discoTotalBytes = host.diskTotalBytes,
+                    discoLibreBytes = host.diskFreeBytes,
+                    ramTotalBytes = host.ramTotalBytes,
+                    ramLibreBytes = host.ramFreeBytes,
+                    nucleos = host.cores,
+                    carga5m = host.load5m.finiteOrNull(),
+                    encendidoDesde = host.bootEpochSeconds.finiteOrNull()
+                        ?.let { runCatching { Instant.ofEpochSecond(it.toLong()).toString() }.getOrNull() },
+                )
+            },
         )
     }
 
@@ -9691,8 +9705,9 @@ class AdminV1Gateway private constructor(
             // inyecta no toca la red ni recibe un «todo bien» que nadie ha medido.
             systemTopology: SystemTopologyProvider = SystemTopologyProvider { SystemTopologySnapshot(prometheusResponded = false) },
             supabaseReadiness: () -> String = { "UNKNOWN" },
+            sentryIssues: SentryIssuesProvider = SentryIssuesProvider { SentryReading(configured = false) },
         ): AdminV1Gateway =
-            AdminV1Gateway(supabaseUrl, serviceRoleKey, json, client, systemMetrics, supabaseDisk, systemTopology, supabaseReadiness)
+            AdminV1Gateway(supabaseUrl, serviceRoleKey, json, client, systemMetrics, supabaseDisk, systemTopology, supabaseReadiness, sentryIssues)
     }
 }
 

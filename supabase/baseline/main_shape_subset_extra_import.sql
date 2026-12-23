@@ -724,3 +724,134 @@ grant execute on function public.admin_import_lote_preguntas(uuid, boolean, uuid
 
 $imp_body$;
 end $imp_extra$;
+
+-- 2026-12: public.admin_update_question (MAIN, migracion aplicada 20260917164138, copia literal). 20261222100700 la reescribe y su ROLLBACK la restaura:
+-- sin ella el ensayo de ROLLBACK no puede volver al punto de partida. Solo si falta, para no pisar la version nueva de un stack ya creado.
+do $upd$
+begin
+  if to_regprocedure('public.admin_update_question(uuid, jsonb)') is null then
+    execute $upd_body$
+create function public.admin_update_question(p_pregunta_id uuid, p_cambios jsonb)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_c jsonb := coalesce(p_cambios, '{}'::jsonb);
+  v_actual record;
+  v_titulo text;
+  v_tipo text;
+  v_fuente text;
+  v_dificultad text;
+  v_activa boolean;
+  v_razonamiento text;   -- null = no tocar
+begin
+  -- Revisión C (Q2-2): dos comprobaciones separadas; jsonb_object_keys sobre un array lanza 22023
+  -- y PostgreSQL no garantiza el cortocircuito de un OR.
+  if jsonb_typeof(v_c) <> 'object' then
+    raise exception 'QUESTION_PATCH_INVALID';
+  end if;
+  if exists (select 1 from jsonb_object_keys(v_c) as k(clave)
+              where k.clave not in ('titulo', 'tipo_pregunta', 'fuente_texto', 'dificultad', 'activa', 'opciones', 'razonamiento')) then
+    raise exception 'QUESTION_PATCH_INVALID';
+  end if;
+
+  -- Cerrojo de la pregunta primero (orden pregunta -> examen, igual que M1, M3 y M4).
+  select p.titulo, p.tipo_pregunta, p.fuente_texto, p.dificultad, p.activa
+    into v_actual
+    from public.preguntas p
+   where p.id = p_pregunta_id
+     for no key update;
+  if not found then
+    raise exception 'QUESTION_NOT_FOUND';
+  end if;
+
+  v_titulo := v_actual.titulo;
+  if v_c ? 'titulo' then
+    if jsonb_typeof(v_c -> 'titulo') is distinct from 'string' or btrim(v_c ->> 'titulo') = '' then
+      raise exception 'QUESTION_STATEMENT_REQUIRED';
+    end if;
+    v_titulo := btrim(v_c ->> 'titulo');
+  end if;
+
+  v_tipo := v_actual.tipo_pregunta;
+  if v_c ? 'tipo_pregunta' then
+    v_tipo := private.normalizar_tipo_pregunta(v_c ->> 'tipo_pregunta');
+  end if;
+
+  v_fuente := v_actual.fuente_texto;
+  if v_c ? 'fuente_texto' then
+    if jsonb_typeof(v_c -> 'fuente_texto') not in ('string', 'null') then
+      raise exception 'QUESTION_PATCH_INVALID';
+    end if;
+    v_fuente := nullif(btrim(v_c ->> 'fuente_texto'), '');
+  end if;
+
+  v_dificultad := v_actual.dificultad;
+  if v_c ? 'dificultad' then
+    if jsonb_typeof(v_c -> 'dificultad') not in ('string', 'null') then
+      raise exception 'QUESTION_PATCH_INVALID';
+    end if;
+    v_dificultad := private.normalizar_dificultad_pregunta(v_c ->> 'dificultad');
+  end if;
+
+  v_activa := v_actual.activa;
+  if v_c ? 'activa' then
+    if jsonb_typeof(v_c -> 'activa') is distinct from 'boolean' then
+      raise exception 'QUESTION_PATCH_INVALID';
+    end if;
+    v_activa := (v_c ->> 'activa')::boolean;
+  end if;
+
+  if v_c ? 'razonamiento' then
+    if jsonb_typeof(v_c -> 'razonamiento') not in ('string', 'null') then
+      raise exception 'QUESTION_PATCH_INVALID';
+    end if;
+    v_razonamiento := coalesce(v_c ->> 'razonamiento', '');
+  end if;
+
+  if v_c ? 'opciones' then
+    perform 1 from private.validar_opciones_pregunta(v_c -> 'opciones');   -- JSON null o forma mala: QUESTION_OPTIONS_INVALID
+  end if;
+
+  -- D-13 / C-06: las mismas guardas y códigos que M3, bajo el cerrojo de la pregunta (M4 vincula con FOR SHARE sobre ella).
+  if v_tipo is distinct from v_actual.tipo_pregunta then
+    if exists (select 1 from public.preguntas_examen pe where pe.pregunta_id = p_pregunta_id) then
+      raise exception 'QUESTION_TYPE_LOCKED_BY_EXAMS';
+    end if;
+    if v_actual.tipo_pregunta = 'inmersiva'
+       and exists (select 1 from public.recursos_pregunta rp where rp.pregunta_id = p_pregunta_id) then
+      raise exception 'QUESTION_TYPE_LOCKED_BY_RESOURCES';
+    end if;
+  end if;
+
+  update public.preguntas p
+     set titulo = v_titulo,
+         tipo_pregunta = v_tipo,
+         fuente_texto = v_fuente,
+         dificultad = v_dificultad,
+         activa = v_activa
+   where p.id = p_pregunta_id
+     and (p.titulo, p.tipo_pregunta, p.fuente_texto, p.dificultad, p.activa)
+         is distinct from (v_titulo, v_tipo, v_fuente, v_dificultad, v_activa);
+
+  if v_c ? 'opciones' then
+    perform private.aplicar_opciones_pregunta(p_pregunta_id, v_c -> 'opciones', v_razonamiento);
+  elsif v_c ? 'razonamiento' then
+    update public.soluciones_pregunta s
+       set razonamiento = v_razonamiento
+     where s.pregunta_id = p_pregunta_id
+       and s.razonamiento is distinct from v_razonamiento;
+    if not found and not exists (select 1 from public.soluciones_pregunta s where s.pregunta_id = p_pregunta_id) then
+      raise exception 'QUESTION_SOLUTION_MISSING';
+    end if;
+  end if;
+end;
+$$;
+$upd_body$;
+    revoke all on function public.admin_update_question(uuid, jsonb) from public, anon, authenticated;
+    grant execute on function public.admin_update_question(uuid, jsonb) to service_role;
+  end if;
+end
+$upd$;

@@ -1,5 +1,13 @@
 # Current State
 
+## Preparación de la 1.4 — 2026-12-23 (rama `feature/mejoras-importador`) — `CURRENT_IMPLEMENTATION`, NO desplegado, MAIN sin tocar
+
+- Peticiones de contenido comprobadas a mano en el panel contra una base y un servidor locales. Sin comprobar a mano: inmersiva solo con audio.
+- `scripts/db-pg17-gate.sh` completo en verde (68 migraciones, assertions, rollback). Corrigió un permiso que faltaba en `20261222100700` (`admin_update_question` solo `service_role`).
+- `ops/deploy/v1/migrar-1-4.sh` encadena las 12 migraciones pendientes; ensayado sobre la forma de MAIN con datos sintéticos (`docs/ledger/2026/12/rehearse-v1-4-2026-12.sh`). Con datos reales: `NOT_VERIFIED`, es el paso 5 de `docs/engineering/PUBLICAR_1_4.md`.
+- «Sistema» muestra disco, memoria, núcleos, carga y arranque del VPS (Node Exporter) y los errores sin resolver de Sentry (`SENTRY_ORG`, `SENTRY_API_TOKEN`, `SENTRY_API_URL`). Envío a Sentry comprobado con un evento por proyecto; la LECTURA con un token real está `NOT_VERIFIED`.
+- El panel de escritorio tapa correos, tokens y claves antes de enviar un error a Sentry.
+
 ## Mejoras del importador, fases B y C — 2026-12-22 (rama `feature/mejoras-importador`) — `CURRENT_IMPLEMENTATION`, NO desplegado, MAIN sin tocar
 
 - Ocho migraciones PENDIENTES en orden, `20261222100000` a `20261222100700` (manifiesto `ops/deploy/v1/main-migrations-2026-12-importador.manifest`); detalle de cada una en `docs/engineering/DEPLOYMENT.md`. Cada una con ROLLBACK (en orden inverso) y VERIFY. ORDEN: migraciones -> imagen Ktor -> panel.

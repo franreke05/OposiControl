@@ -54,6 +54,40 @@ data class AdminSystemStatusDto(
     val version: AdminSystemVersionDto? = null,
     /** De dónde sale lo anterior. `null` solo en un backend anterior a este campo. */
     val fuente: AdminSystemSourceDto? = null,
+    /** El VPS: disco, memoria, núcleos y carga. `null` = Node Exporter no se ha podido leer. */
+    val servidor: AdminSystemServerDto? = null,
+    val sentry: AdminSentryDto? = null,
+)
+
+/** Errores sin resolver en Sentry. [errores] `null` con [configurado] = Sentry no ha contestado; nunca «cero errores». */
+@Serializable
+data class AdminSentryDto(
+    val configurado: Boolean,
+    val errores: List<AdminSentryIssueDto>? = null,
+)
+
+@Serializable
+data class AdminSentryIssueDto(
+    val titulo: String,
+    val proyecto: String? = null,
+    val nivel: String? = null,
+    val veces: Long? = null,
+    /** Instante ISO-8601 de la última vez que ocurrió. */
+    val ultimaVez: String? = null,
+)
+
+/** El servidor donde corre todo, según Node Exporter. Cada dato puede faltar por separado. */
+@Serializable
+data class AdminSystemServerDto(
+    val discoTotalBytes: Long? = null,
+    val discoLibreBytes: Long? = null,
+    val ramTotalBytes: Long? = null,
+    val ramLibreBytes: Long? = null,
+    val nucleos: Long? = null,
+    /** Carga media de 5 minutos: por encima de [nucleos] hay trabajo esperando. */
+    val carga5m: Double? = null,
+    /** Instante ISO-8601 del último arranque de la máquina. */
+    val encendidoDesde: String? = null,
 )
 
 /** Una réplica de Ktor, tal como la ve Prometheus. */

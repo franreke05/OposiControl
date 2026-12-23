@@ -448,6 +448,9 @@ begin
   end if;
 end;
 $$;
+-- same grants as today, stated here so that a database rebuilt from scratch never exposes it to clients
+revoke all on function public.admin_update_question(uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.admin_update_question(uuid, jsonb) to service_role;
 
 create or replace function private.app_revision_pregunta_contenido(p_pregunta_id uuid)
 returns jsonb

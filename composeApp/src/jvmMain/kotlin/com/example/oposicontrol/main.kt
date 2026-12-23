@@ -60,8 +60,29 @@ private fun initializeDesktopSentry() {
         options.tracesSampleRate = tracesSampleRate
         options.isSendDefaultPii = false
         options.isAttachStacktrace = true
+        // El mensaje de una excepción puede arrastrar datos de quien usa el panel: se tapan antes de salir del equipo.
+        options.setBeforeSend { event, _ ->
+            event.exceptions?.forEach { it.value = it.value?.redactForSentry() }
+            event.message?.let {
+                it.message = it.message?.redactForSentry()
+                it.formatted = it.formatted?.redactForSentry()
+            }
+            event.serverName = null // el nombre del ordenador
+            event
+        }
+        options.setBeforeBreadcrumb { breadcrumb, _ -> breadcrumb.apply { message = message?.redactForSentry() } }
     }
 }
+
+private val SENTRY_PRIVATE_TEXT = listOf(
+    Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+") to "[correo]",
+    Regex("eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_.-]+") to "[token]",
+    Regex("(?i)bearer\\s+\\S+") to "Bearer [token]",
+    Regex("sb_(?:secret|publishable)_[A-Za-z0-9_-]+") to "[clave]",
+)
+
+internal fun String.redactForSentry(): String =
+    SENTRY_PRIVATE_TEXT.fold(this) { text, (pattern, replacement) -> text.replace(pattern, replacement) }
 
 fun main() {
     initializeDesktopSentry()

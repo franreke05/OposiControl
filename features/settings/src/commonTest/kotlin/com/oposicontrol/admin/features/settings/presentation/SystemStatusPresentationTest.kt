@@ -2,6 +2,8 @@ package com.oposicontrol.admin.features.settings.presentation
 
 import com.oposicontrol.admin.core.common.config.Environment
 import com.oposicontrol.admin.domain.model.AdminSessionInfo
+import com.oposicontrol.admin.domain.model.SentryIssue
+import com.oposicontrol.admin.domain.model.ServerUsage
 import com.oposicontrol.admin.domain.model.SupabaseProjectionBasis
 import com.oposicontrol.admin.domain.model.SupabaseQuota
 import com.oposicontrol.admin.domain.model.SystemAlert
@@ -240,8 +242,42 @@ class SystemStatusPresentationTest {
             healthy.copy(cpuPercent = 0.0, ramPercent = 41.25, supabaseDiskPercent = 3.5632, apiLatencyMs = 86, errors24h = 0),
         )
 
-        assertEquals(listOf("0 %", "41,3 %", "3,6 %", "86 ms", "0"), rows.map { it.value })
-        assertTrue(rows.all { it.measured && it.detail == null })
+        assertEquals(listOf("0 %", "41,3 %", UNAVAILABLE, "3,6 %", "86 ms", "0"), rows.map { it.value })
+        assertTrue(rows.all { it.detail == null })
+        assertEquals(listOf("Disco del servidor"), rows.filterNot { it.measured }.map { it.label })
+    }
+
+    @Test
+    fun aSentryIssueSaysWhereHowOftenAndWhen() {
+        assertEquals(
+            "Servidor · 12 veces · hace 3 h",
+            sentryIssueDetail(SentryIssue("IOException", "oposicontrol-backend", "error", 12, now - 3.hours), now),
+        )
+        assertEquals("Panel · 1 vez", sentryIssueDetail(SentryIssue("Boom", "oposicontrol-desktop", "warning", 1), now))
+        assertTrue(sentryIssueIsError(SentryIssue("x", level = "fatal")))
+        assertFalse(sentryIssueIsError(SentryIssue("x", level = "warning")))
+    }
+
+    @Test
+    fun theServerRowsSayHowMuchIsLeft() {
+        val rows = performanceRows(
+            healthy.copy(
+                cpuPercent = 12.0,
+                ramPercent = 50.0,
+                updatedAt = now,
+                server = ServerUsage(
+                    diskTotalBytes = 40_000_000_000, diskFreeBytes = 10_000_000_000, ramTotalBytes = 8_000_000_000, ramFreeBytes = 4_000_000_000,
+                    cores = 4, load5m = 0.85, bootedAt = now - 12.days,
+                ),
+            ),
+        ).associateBy { it.label }
+
+        assertEquals("4 núcleos · carga 0,85", rows.getValue("CPU del servidor").detail)
+        assertEquals("Quedan 4 GB de 8 GB", rows.getValue("Memoria del servidor").detail)
+        assertEquals("75 %", rows.getValue("Disco del servidor").value)
+        assertEquals("Quedan 10 GB de 40 GB", rows.getValue("Disco del servidor").detail)
+        assertEquals("hace 12 días", rows.getValue("Último arranque del servidor").value)
+        assertNull(usedPercent(free = 50, total = 40), "más libre que total no es una medida")
     }
 
     @Test
@@ -250,12 +286,12 @@ class SystemStatusPresentationTest {
 
         // Prometheus no contestó: todo lo que sale de él falta por eso.
         assertEquals(
-            listOf(PROMETHEUS_SILENT, PROMETHEUS_SILENT, UNAVAILABLE, PROMETHEUS_SILENT, PROMETHEUS_SILENT),
+            listOf(PROMETHEUS_SILENT, PROMETHEUS_SILENT, PROMETHEUS_SILENT, UNAVAILABLE, PROMETHEUS_SILENT, PROMETHEUS_SILENT),
             performanceRows(missing.copy(prometheusResponding = false)).map { it.value },
         )
         // Prometheus contesta y no tiene la serie: este despliegue no la mide.
         assertEquals(
-            listOf(NOT_INSTRUMENTED, NOT_INSTRUMENTED, UNAVAILABLE, NOT_INSTRUMENTED, NOT_INSTRUMENTED),
+            listOf(NOT_INSTRUMENTED, NOT_INSTRUMENTED, NOT_INSTRUMENTED, UNAVAILABLE, NOT_INSTRUMENTED, NOT_INSTRUMENTED),
             performanceRows(missing.copy(prometheusResponding = true)).map { it.value },
         )
         // Un backend anterior no dice cuál de las dos: no se adivina.

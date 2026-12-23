@@ -124,7 +124,8 @@ class SupabaseEnvironmentWiringTest {
         val handBearer = Regex(""""Bearer \$""")
         val handApiKey = Regex(""""apikey"\s*,""")
         // StoreGooglePlay.kt firma con un token OAuth de la cuenta de servicio de GOOGLE (Play Developer API), no con una clave de Supabase.
-        val allowed = setOf("SupabaseRequestAuthPolicy.kt", "OposiBotsAuthGateway.kt", "StoreGooglePlay.kt")
+        // SentryIssues.kt lleva el token de lectura de SENTRY a su propia API.
+        val allowed = setOf("SupabaseRequestAuthPolicy.kt", "OposiBotsAuthGateway.kt", "StoreGooglePlay.kt", "SentryIssues.kt")
 
         val offenders = mainSources()
             .filterKeys { it !in allowed }

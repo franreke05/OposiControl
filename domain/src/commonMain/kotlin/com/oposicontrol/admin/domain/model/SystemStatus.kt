@@ -14,6 +14,7 @@ enum class SystemStatusLevel {
 enum class SystemMetric {
     CPU,
     MEMORY,
+    SERVER_DISK,
     SUPABASE_DISK,
     API_LATENCY,
     API_ERRORS,
@@ -46,6 +47,33 @@ data class SystemStatus(
     /** `false` = Prometheus no contestó a nada. `null` = el backend no lo dice (versión anterior a este dato). */
     val prometheusResponding: Boolean? = null,
     val notInstrumented: Set<SystemMetric> = emptySet(),
+    /** `null` = no se ha podido leer (o el servidor es anterior a este dato). */
+    val server: ServerUsage? = null,
+    /** `null` = el servidor es anterior y no sabe de Sentry. */
+    val sentry: SentryStatus? = null,
+)
+
+/** Errores sin resolver de Sentry. [issues] `null` = no contestó, que no es lo mismo que «ninguno». */
+data class SentryStatus(val configured: Boolean, val issues: List<SentryIssue>? = null)
+
+data class SentryIssue(
+    val title: String,
+    val project: String? = null,
+    val level: String? = null,
+    val count: Long? = null,
+    val lastSeen: Instant? = null,
+)
+
+/** La máquina donde corre todo. Cada dato puede faltar por separado. */
+data class ServerUsage(
+    val diskTotalBytes: Long? = null,
+    val diskFreeBytes: Long? = null,
+    val ramTotalBytes: Long? = null,
+    val ramFreeBytes: Long? = null,
+    val cores: Long? = null,
+    /** Carga media de 5 minutos: por encima de [cores] hay trabajo esperando. */
+    val load5m: Double? = null,
+    val bootedAt: Instant? = null,
 )
 
 data class SystemReplica(

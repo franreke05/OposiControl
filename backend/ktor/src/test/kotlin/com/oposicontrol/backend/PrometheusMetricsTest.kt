@@ -480,6 +480,12 @@ class PrometheusMetricsTest {
                     RAM_QUERY -> "63.5"
                     API_LATENCY_QUERY -> "0.2476"
                     ERRORS_24H_QUERY -> "4"
+                    HOST_DISK_TOTAL_QUERY -> "40000000000"
+                    HOST_DISK_FREE_QUERY -> "25000000000"
+                    HOST_RAM_TOTAL_QUERY -> "8000000000"
+                    HOST_RAM_FREE_QUERY -> "5000000000"
+                    HOST_CORES_QUERY -> "4"
+                    HOST_LOAD_QUERY -> "0.85"
                     else -> "NaN"
                 }
                 val body = successBody(value).toByteArray()
@@ -494,7 +500,15 @@ class PrometheusMetricsTest {
             assertEquals(63.5, snapshot.ramPercent)
             assertEquals(248, snapshot.apiLatencyMs)
             assertEquals(4, snapshot.errors24h)
-            assertEquals(setOf(CPU_QUERY, RAM_QUERY, API_LATENCY_QUERY, ERRORS_24H_QUERY), queries.toSet())
+            // El arranque llega como NaN: falta solo ese dato, no el bloque.
+            assertEquals(HostReading(40_000_000_000, 25_000_000_000, 8_000_000_000, 5_000_000_000, 4, 0.85, null), snapshot.host)
+            assertEquals(
+                setOf(
+                    CPU_QUERY, RAM_QUERY, API_LATENCY_QUERY, ERRORS_24H_QUERY, HOST_DISK_TOTAL_QUERY, HOST_DISK_FREE_QUERY,
+                    HOST_RAM_TOTAL_QUERY, HOST_RAM_FREE_QUERY, HOST_CORES_QUERY, HOST_LOAD_QUERY, HOST_BOOT_QUERY,
+                ),
+                queries.toSet(),
+            )
         }
     }
 

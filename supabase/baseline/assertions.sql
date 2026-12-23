@@ -2502,8 +2502,9 @@ begin
   perform pg_temp.expect_e(format($q$update public.preguntas_examen set orden_reserva = 9 where examen_id = %L and pregunta_id = %L$q$, pg_temp.ex(8), pg_temp.q(8, 8)), 'OFFICIAL_RULES_INVALID');                 -- gaps
   update public.preguntas_examen set anulada = true, motivo_anulacion = 'x' where examen_id = pg_temp.ex(8) and pregunta_id = pg_temp.q(8, 3);   -- 2 annulled <= 3 reserves: accepted
   assert (select anulada from public.preguntas_examen where examen_id = pg_temp.ex(8) and pregunta_id = pg_temp.q(8, 3)), 'a valid annulment after publication is accepted';
-  update public.examenes set publicado_en = null where id = pg_temp.ex(3);
-  perform pg_temp.expect_e(format($q$update public.examenes set publicado_en = now() where id = %L$q$, pg_temp.ex(3)), 'OFFICIAL_RULES_INVALID');   -- publishing an invalid exam
+  update public.examenes set publicado_en = null where id in (pg_temp.ex(3), pg_temp.ex(7));
+  update public.examenes set publicado_en = now() where id = pg_temp.ex(3);   -- 20261222100000: annulled without a reserve can be published (warning)
+  perform pg_temp.expect_e(format($q$update public.examenes set publicado_en = now() where id = %L$q$, pg_temp.ex(7)), 'OFFICIAL_RULES_INVALID');   -- publishing an invalid exam
   perform pg_temp.expect_e(format($q$update public.examenes set penalizacion_num = 4, penalizacion_den = 3 where id = %L$q$, pg_temp.ex(0)), 'new row for relation "examenes" violates check constraint "examenes_penalizacion_chk"');
   perform pg_temp.expect_e(format($q$update public.examenes set regla_anuladas = 'OTRA' where id = %L$q$, pg_temp.ex(0)), 'new row for relation "examenes" violates check constraint "examenes_penalizacion_chk"');
   perform pg_temp.expect_e(format($q$insert into public.preguntas_examen (examen_id, pregunta_id, posicion, numero_en_examen, es_reserva, orden_reserva) values (%L, %L, 150, 150, true, null)$q$, pg_temp.ex(0), pg_temp.q(1, 1)),
@@ -3710,8 +3711,10 @@ begin
          = '1:false:-,2:false:-,3:false:-,4:false:-,5:true:1,6:true:2', 'reserves 1..R after the mains, mains untouched';
   assert (select numero_en_examen from public.preguntas_examen where examen_id = pg_temp.ex(1) and pregunta_id = pg_temp.q(1, 5)) = 5, 'the official question number never changes';
   perform public.admin_set_exam_question_flags(adm, pg_temp.ex(1), pg_temp.q(1, 3), true, 'tribunal', false, null);
-  perform pg_temp.expect_e(format($q$select public.admin_set_exam_question_flags(%L, %L, %L, true, 'tribunal', false, null)$q$, adm, pg_temp.ex(1), pg_temp.q(1, 4)), 'FLAGS_OFFICIAL_RULES_INVALID');
-  assert not (select anulada from public.preguntas_examen where examen_id = pg_temp.ex(1) and pregunta_id = pg_temp.q(1, 4)), 'more annulled than reserves: refused and rolled back';
+  -- 20261222100000: more annulled than reserves is accepted with a warning (undone at once: the cases below count on the original state)
+  r := public.admin_set_exam_question_flags(adm, pg_temp.ex(1), pg_temp.q(1, 4), true, 'tribunal', false, null);
+  assert r -> 'avisos' ? 'ANNULLED_WITHOUT_RESERVE' and r -> 'problema' = 'null'::jsonb, 'more annulled than reserves: warned, not refused';
+  perform public.admin_set_exam_question_flags(adm, pg_temp.ex(1), pg_temp.q(1, 4), false, null, false, null);
   -- an annulled reserve is allowed (warned) as long as the active reserves still cover the annulled mains
   perform public.admin_set_exam_question_flags(adm, pg_temp.ex(1), pg_temp.q(1, 3), false, null, false, null);
   r := public.admin_set_exam_question_flags(adm, pg_temp.ex(1), pg_temp.q(1, 6), true, 'anulada', true, 2);

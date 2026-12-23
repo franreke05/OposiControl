@@ -25,6 +25,9 @@ import com.oposicontrol.admin.core.ui.theme.AdminTheme
 import com.oposicontrol.admin.core.ui.theme.Spacing
 import com.oposicontrol.admin.domain.model.AdminSessionInfo
 import com.oposicontrol.admin.domain.model.DeployedVersion
+import com.oposicontrol.admin.domain.model.SentryIssue
+import com.oposicontrol.admin.domain.model.SentryStatus
+import com.oposicontrol.admin.domain.model.ServerUsage
 import com.oposicontrol.admin.domain.model.SupabaseProjectionBasis
 import com.oposicontrol.admin.domain.model.SupabaseQuota
 import com.oposicontrol.admin.domain.model.SupabaseQuotaTarget
@@ -66,6 +69,7 @@ class SystemStatusVisualHarness {
     @Test
     fun capturaLasIncidencias() {
         render(Capture("estado-1920-light-replica-caida.png", 1920, 1200, dark = false), fx.replicaCaidaConAlerta())
+        render(Capture("estado-1920-light-sentry-y-servidor.png", 1920, 2000, dark = false), fx.replicaCaidaConAlerta())
         render(Capture("estado-1920-light-prometheus-mudo.png", 1920, 1080, dark = false), fx.prometheusNoResponde())
         render(Capture("estado-1920-light-cuota-80.png", 1920, 1200, dark = false), fx.cuotaAlOchenta())
         render(Capture("estado-1920-dark-cuota-80.png", 1920, 1200, dark = true), fx.cuotaAlOchenta())
@@ -165,6 +169,11 @@ internal object SystemStatusFixtures {
         supabaseQuota = quota,
         deployedVersion = DeployedVersion(sha = SHA, replicasDiffer = false),
         prometheusResponding = true,
+        server = ServerUsage(
+            diskTotalBytes = 41_000_000_000, diskFreeBytes = 24_600_000_000, ramTotalBytes = 8_200_000_000, ramFreeBytes = 4_900_000_000,
+            cores = 4, load5m = 0.42, bootedAt = NOW - 9.days,
+        ),
+        sentry = SentryStatus(configured = true, issues = emptyList()),
     )
 
     private val session = AdminSessionInfo("u-1", "Fran Rekena", listOf("admin", "superadmin"), isSuperAdmin = true, isAdmin = true)
@@ -193,6 +202,10 @@ internal object SystemStatusFixtures {
                 SystemAlert("KtorBotPoolDegraded", severity = "warning"),
             ),
             deployedVersion = DeployedVersion(sha = SHA, replicasDiffer = true),
+            sentry = SentryStatus(
+                configured = true,
+                issues = listOf(SentryIssue("IOException: el almacén no contesta", "oposicontrol-backend", "error", 12, NOW - 3.hours)),
+            ),
         ),
         readAgo = 4.minutes,
     )

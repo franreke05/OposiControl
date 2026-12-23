@@ -28,6 +28,8 @@ Cada consulta falla de forma independiente. Respuesta vacía, malformada, no fin
 ## Configuración
 
 - Backend Sentry: `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, `SENTRY_RELEASE`, `SENTRY_TRACES_SAMPLE_RATE`.
+- Lectura de Sentry en «Sistema»: `SENTRY_ORG`, `SENTRY_API_TOKEN` (solo `event:read`) y `SENTRY_API_URL` (UE: `https://de.sentry.io`). Lo consulta Ktor, con caché de 60 s; sin contestar, el panel lo dice y nunca muestra cero errores.
+- Servidor (VPS) en «Sistema»: disco, memoria, núcleos, carga y arranque salen de Node Exporter vía Prometheus.
 - Desktop Sentry: propiedades/variables `SENTRY_DESKTOP_*` resueltas por `JvmRuntimeConfigSource`.
 - Prometheus backend: `PROMETHEUS_URL`, con valor de producción `http://oposicontrol-prometheus:9090`.
 

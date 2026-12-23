@@ -2,6 +2,7 @@ package com.oposicontrol.admin.features.settings.presentation
 
 import com.oposicontrol.admin.core.common.config.Environment
 import com.oposicontrol.admin.domain.model.AdminSessionInfo
+import com.oposicontrol.admin.domain.model.SentryIssue
 import com.oposicontrol.admin.domain.model.SupabaseProjectionBasis
 import com.oposicontrol.admin.domain.model.SupabaseQuota
 import com.oposicontrol.admin.domain.model.SystemAlert
@@ -266,16 +267,46 @@ internal fun Double?.toPercentLabel(): String? = this?.let { value ->
 /** Una fila del bloque Rendimiento: el valor, o por qué no lo hay. */
 internal data class PerformanceRow(val label: String, val value: String, val detail: String? = null, val measured: Boolean)
 
+/** «Servidor · 12 veces · hace 3 h». */
+internal fun sentryIssueDetail(issue: SentryIssue, now: Instant): String = listOfNotNull(
+    when (issue.project) {
+        "oposicontrol-backend" -> "Servidor"
+        "oposicontrol-desktop" -> "Panel"
+        else -> issue.project
+    },
+    issue.count?.let { if (it == 1L) "1 vez" else "$it veces" },
+    elapsedLabel(issue.lastSeen, now),
+).joinToString(" · ")
+
+internal fun sentryIssueIsError(issue: SentryIssue): Boolean = issue.level == "error" || issue.level == "fatal"
+
+/** «Quedan 25 GB de 40 GB». Sin las dos cifras no se dice ninguna. */
+internal fun freeOfTotalLabel(free: Long?, total: Long?): String? =
+    if (free == null || total == null || total <= 0) null else "Quedan ${formatBytes(free)} de ${formatBytes(total)}"
+
+/** Ocupación en porcentaje a partir de lo libre. `null` si falta una cifra o no cuadran. */
+internal fun usedPercent(free: Long?, total: Long?): Double? =
+    if (free == null || total == null || total <= 0 || free !in 0..total) null else 100.0 * (total - free) / total
+
 internal fun performanceRows(status: SystemStatus): List<PerformanceRow> {
-    fun row(label: String, metric: SystemMetric, value: String?, gapDetail: String? = null) = PerformanceRow(
+    val server = status.server
+    val load = server?.load5m?.let { value -> "carga " + (value * 100).roundToInt().let { "${it / 100},${(it % 100).toString().padStart(2, '0')}" } }
+    val cpuDetail = listOfNotNull(server?.cores?.let { if (it == 1L) "1 núcleo" else "$it núcleos" }, load).joinToString(" · ").ifEmpty { null }
+    fun row(label: String, metric: SystemMetric, value: String?, gapDetail: String? = null, detail: String? = null) = PerformanceRow(
         label = label,
         value = value ?: metricGapLabel(metric, status),
-        detail = gapDetail.takeIf { value == null && metricGapLabel(metric, status) != PROMETHEUS_SILENT },
+        detail = if (value != null) detail else gapDetail.takeIf { metricGapLabel(metric, status) != PROMETHEUS_SILENT },
         measured = value != null,
     )
     return listOf(
-        row("CPU del servidor", SystemMetric.CPU, status.cpuPercent.toPercentLabel()),
-        row("Memoria del servidor", SystemMetric.MEMORY, status.ramPercent.toPercentLabel()),
+        row("CPU del servidor", SystemMetric.CPU, status.cpuPercent.toPercentLabel(), detail = cpuDetail),
+        row("Memoria del servidor", SystemMetric.MEMORY, status.ramPercent.toPercentLabel(), detail = freeOfTotalLabel(server?.ramFreeBytes, server?.ramTotalBytes)),
+        row(
+            "Disco del servidor",
+            SystemMetric.SERVER_DISK,
+            usedPercent(server?.diskFreeBytes, server?.diskTotalBytes).toPercentLabel(),
+            detail = freeOfTotalLabel(server?.diskFreeBytes, server?.diskTotalBytes),
+        ),
         row("Disco de Supabase", SystemMetric.SUPABASE_DISK, status.supabaseDiskPercent.toPercentLabel(), "Supabase no ha dado la medida."),
         row(
             "Latencia p95",
@@ -284,6 +315,9 @@ internal fun performanceRows(status: SystemStatus): List<PerformanceRow> {
             "Puede que no haya habido peticiones en los últimos 5 minutos.",
         ),
         row("Errores 5xx en 24 h", SystemMetric.API_ERRORS, status.errors24h?.toString(), "Puede que aún no haya 24 horas de datos."),
+    ) + listOfNotNull(
+        // Solo si se sabe: no hay hueco que explicar cuando el servidor no lo publica.
+        status.updatedAt?.let { elapsedLabel(server?.bootedAt, it) }?.let { PerformanceRow("Último arranque del servidor", it, measured = true) },
     )
 }
 

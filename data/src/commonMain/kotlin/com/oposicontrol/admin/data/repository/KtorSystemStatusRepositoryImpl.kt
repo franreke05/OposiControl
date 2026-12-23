@@ -8,6 +8,9 @@ import com.oposicontrol.admin.data.remote.api.BackendRoutes
 import com.oposicontrol.admin.data.remote.api.adminAuthHeaders
 import com.oposicontrol.admin.domain.model.AdminSessionInfo
 import com.oposicontrol.admin.domain.model.DeployedVersion
+import com.oposicontrol.admin.domain.model.SentryIssue
+import com.oposicontrol.admin.domain.model.SentryStatus
+import com.oposicontrol.admin.domain.model.ServerUsage
 import com.oposicontrol.admin.domain.model.SupabaseProjectionBasis
 import com.oposicontrol.admin.domain.model.SupabaseQuota
 import com.oposicontrol.admin.domain.model.SupabaseQuotaTarget
@@ -134,6 +137,31 @@ data class SystemStatusDto(
     val cuotaSupabase: SupabaseQuotaDto? = null,
     val version: SystemVersionDto? = null,
     val fuente: SystemSourceDto? = null,
+    val servidor: SystemServerDto? = null,
+    val sentry: SystemSentryDto? = null,
+)
+
+@Serializable
+data class SystemSentryDto(val configurado: Boolean = false, val errores: List<SystemSentryIssueDto>? = null)
+
+@Serializable
+data class SystemSentryIssueDto(
+    val titulo: String,
+    val proyecto: String? = null,
+    val nivel: String? = null,
+    val veces: Long? = null,
+    val ultimaVez: String? = null,
+)
+
+@Serializable
+data class SystemServerDto(
+    val discoTotalBytes: Long? = null,
+    val discoLibreBytes: Long? = null,
+    val ramTotalBytes: Long? = null,
+    val ramLibreBytes: Long? = null,
+    val nucleos: Long? = null,
+    val carga5m: Double? = null,
+    val encendidoDesde: String? = null,
 )
 
 @Serializable
@@ -241,6 +269,15 @@ internal fun SystemStatusDto.toDomain() = SystemStatus(
     prometheusResponding = fuente?.prometheusResponde,
     // Una clave que este cliente no conoce se ignora: no puede señalar una métrica que la pantalla no pinta.
     notInstrumented = notInstrumented.mapNotNull(NOT_INSTRUMENTED_KEYS::get).toSet(),
+    sentry = sentry?.let { reading ->
+        SentryStatus(
+            configured = reading.configurado,
+            issues = reading.errores?.map { SentryIssue(it.titulo, it.proyecto, it.nivel, it.veces, it.ultimaVez.toInstantOrNull()) },
+        )
+    },
+    server = servidor?.let {
+        ServerUsage(it.discoTotalBytes, it.discoLibreBytes, it.ramTotalBytes, it.ramLibreBytes, it.nucleos, it.carga5m, it.encendidoDesde.toInstantOrNull())
+    },
 )
 
 /** Las claves de `SystemStatusNotInstrumented` del backend que corresponden a una métrica de esta pantalla. */
